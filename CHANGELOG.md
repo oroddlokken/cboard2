@@ -13,6 +13,7 @@
 ### Development
 
 - **Dependencies move to latest: ruff 0.17.1 and pyright 1.1.414.**
+- **CI runs on Python 3.13 and 3.15.** The 3.15 classifier is added; `requires-python` stays `>=3.13`.
 
 ## 0.2.2 (2026-09-07)
 
