@@ -3,9 +3,9 @@
     uv run python demo.py
 
 Nothing here reads git or GitHub: the 61 rows are built in this file, so a
-screenshot shows the same repos on any machine and no private repo name reaches
-an image. Three module attributes in :mod:`cboard2.tui` would still reach the
-disk, and are replaced below for the run.
+screenshot shows the same repos on any machine and no private repo name appears
+in an image. Three module attributes in :mod:`cboard2.tui` would still check the
+filesystem or run git, and are replaced below for the run.
 
 Every key works — the filters, the sort and window cycles, the detail modal on
 enter and the activity feed on ``a``. ``D`` writes to a throwaway config file
@@ -32,7 +32,7 @@ HOUR = 3600.0
 DAY = 86400.0
 
 DEMO_ROOT = Path.home() / "git"
-"""Where the invented repos claim to live. No path under it is opened."""
+"""The directory the invented repo paths are under. No path under it is opened."""
 
 _OWNER = "acme"
 
@@ -74,7 +74,7 @@ def _pr(
     )
 
 
-def _known(
+def _answered(
     name: str,
     *,
     behind: bool = False,
@@ -92,16 +92,16 @@ def _known(
         slug=f"{_OWNER}/{name}",
         default_branch="main",
         default_sha=_sha(name),
-        default_known=True,
+        default_answered=True,
         prs=prs,
-        prs_known=True,
+        prs_answered=True,
         review_prs=review_prs,
-        review_prs_known=True,
+        review_prs_answered=True,
         behind_default=behind,
         branch=behind_branch,
         branch_remote=behind_branch,
         branch_sha=None if behind_branch is None else _sha(behind_branch),
-        branch_known=behind_branch is not None,
+        branch_answered=behind_branch is not None,
         behind_branch=behind_branch is not None,
     )
 
@@ -113,18 +113,18 @@ def _offsite(
     branch: str = "master",
     behind: bool = False,
 ) -> RemoteState:
-    """Return a reading for an origin ls-remote answered and no GitHub call could.
+    """Return remote state for an origin ls-remote answered and no GitHub call could.
 
-    The PRs read known and empty, which is what a repo with no GitHub side gets:
-    there is no search that could have missed one.
+    The pull requests are answered and empty, which is what an origin off GitHub
+    gets: there is no search that could have missed one.
     """
     return RemoteState(
         origin=origin,
         default_branch=branch,
         default_sha=_sha(name),
-        default_known=True,
-        prs_known=True,
-        review_prs_known=True,
+        default_answered=True,
+        prs_answered=True,
+        review_prs_answered=True,
         behind_default=behind,
     )
 
@@ -191,7 +191,7 @@ def _row(
 
 def _featured(now: float) -> list[Row]:
     """Return the repos worth putting at the top of a screenshot, one per state."""
-    orbit = _known(
+    orbit = _answered(
         "orbit-web",
         prs=(
             _pr(
@@ -220,7 +220,7 @@ def _featured(now: float) -> list[Row]:
             ),
         ),
     )
-    api = _known(
+    api = _answered(
         "acme-api",
         prs=(
             _pr(
@@ -297,7 +297,7 @@ def _featured(now: float) -> list[Row]:
                 "src/ledger/retry.py",
                 "tests/test_settlement.py",
             ),
-            remote=_known("ledger-sync", behind=True),
+            remote=_answered("ledger-sync", behind=True),
         ),
         _row(
             "acme-api",
@@ -468,7 +468,7 @@ def _featured(now: float) -> list[Row]:
             branch=None,
             detached=True,
             subject="Bisecting the parquet writer regression",
-            remote=_known("pipeline-tools"),
+            remote=_answered("pipeline-tools"),
         ),
         _row(
             "ops-runbooks",
@@ -498,7 +498,7 @@ def _featured(now: float) -> list[Row]:
             subject="Pin the ingress controller to 1.11.2",
             dormant=True,
             polled_ago=3 * HOUR,
-            remote=_known("k8s-manifests"),
+            remote=_answered("k8s-manifests"),
         ),
         _row(
             "old-scraper",
@@ -512,7 +512,7 @@ def _featured(now: float) -> list[Row]:
 
 def _rest(now: float) -> list[Row]:
     """Return the repos that fill the table past one screen."""
-    payments = _known(
+    payments = _answered(
         "payments-core",
         prs=(
             _pr(
@@ -551,7 +551,7 @@ def _rest(now: float) -> list[Row]:
             now=now,
             ago=48 * MINUTE,
             subject="Log the token audience on a rejected request",
-            remote=_known("auth-gateway", behind=True),
+            remote=_answered("auth-gateway", behind=True),
         ),
         _row(
             "invoice-service",
@@ -561,7 +561,7 @@ def _rest(now: float) -> list[Row]:
             subject="Round the tax line the way the ledger does",
             unstaged=1,
             ahead=1,
-            remote=_known("invoice-service", behind_branch="fix/rounding"),
+            remote=_answered("invoice-service", behind_branch="fix/rounding"),
         ),
         _row(
             "design-tokens",
@@ -571,7 +571,7 @@ def _rest(now: float) -> list[Row]:
             subject="Raise the contrast on the muted text token",
             staged=1,
             untracked=2,
-            remote=_known("design-tokens"),
+            remote=_answered("design-tokens"),
         ),
         _row(
             "notify-worker",
@@ -579,7 +579,7 @@ def _rest(now: float) -> list[Row]:
             ago=90 * MINUTE,
             subject="Drain the queue before shutting down",
             ahead=4,
-            remote=_known("notify-worker"),
+            remote=_answered("notify-worker"),
         ),
         _row(
             "search-index",
@@ -588,7 +588,7 @@ def _rest(now: float) -> list[Row]:
             branch="perf/bulk-writes",
             subject="Batch the bulk writes at 500 documents",
             unstaged=5,
-            remote=_known(
+            remote=_answered(
                 "search-index",
                 prs=(
                     _pr(
@@ -608,7 +608,7 @@ def _rest(now: float) -> list[Row]:
             ago=5 * HOUR,
             subject="Show the proration line on the invoice preview",
             behind=2,
-            remote=_known("billing-ui", behind=True),
+            remote=_answered("billing-ui", behind=True),
         ),
         _row(
             "infra-terraform",
@@ -617,21 +617,21 @@ def _rest(now: float) -> list[Row]:
             branch="feat/eu-west-1",
             subject="Add the eu-west-1 replica bucket",
             staged=3,
-            remote=_known("infra-terraform"),
+            remote=_answered("infra-terraform"),
         ),
         _row(
             "docs-site",
             now=now,
             ago=DAY,
             subject="Drop the beta banner",
-            remote=_known("docs-site"),
+            remote=_answered("docs-site"),
         ),
         _row(
             "sdk-python",
             now=now,
             ago=DAY + 4 * HOUR,
             subject="Type the pagination iterator",
-            remote=_known(
+            remote=_answered(
                 "sdk-python",
                 prs=(
                     _pr(
@@ -650,7 +650,7 @@ def _rest(now: float) -> list[Row]:
             ago=2 * DAY,
             branch="release/3.2",
             subject="Cut 3.2.0",
-            remote=_known("sdk-typescript"),
+            remote=_answered("sdk-typescript"),
         ),
         _row(
             "event-schemas",
@@ -658,21 +658,21 @@ def _rest(now: float) -> list[Row]:
             ago=2 * DAY + 6 * HOUR,
             subject="Add the subscription.paused event",
             untracked=1,
-            remote=_known("event-schemas"),
+            remote=_answered("event-schemas"),
         ),
         _row(
             "webhook-relay",
             now=now,
             ago=4 * DAY,
             subject="Retry with a jittered backoff",
-            remote=_known("webhook-relay", behind=True),
+            remote=_answered("webhook-relay", behind=True),
         ),
         _row(
             "status-page",
             now=now,
             ago=6 * DAY,
             subject="Move the incident feed to the edge cache",
-            remote=_known("status-page"),
+            remote=_answered("status-page"),
         ),
         _row(
             "firmware-bridge",
@@ -724,7 +724,7 @@ def _rest(now: float) -> list[Row]:
             subject="Freeze before the migration",
             dormant=True,
             polled_ago=2 * HOUR,
-            remote=_known("legacy-billing"),
+            remote=_answered("legacy-billing"),
         ),
         _row(
             "conference-talks",
@@ -742,7 +742,7 @@ def _rest(now: float) -> list[Row]:
             subject="Expire the flag cache on a webhook",
             unstaged=1,
             ahead=2,
-            remote=_known("feature-flags"),
+            remote=_answered("feature-flags"),
         ),
         _row(
             "rate-limiter",
@@ -751,7 +751,7 @@ def _rest(now: float) -> list[Row]:
             subject="Move the counters to a sliding window",
             staged=2,
             unstaged=1,
-            remote=_known("rate-limiter", behind=True),
+            remote=_answered("rate-limiter", behind=True),
         ),
         _row(
             "mobile-app",
@@ -761,7 +761,7 @@ def _rest(now: float) -> list[Row]:
             subject="Queue writes while the device is offline",
             untracked=4,
             ahead=3,
-            remote=_known(
+            remote=_answered(
                 "mobile-app",
                 prs=(
                     _pr(
@@ -787,7 +787,7 @@ def _rest(now: float) -> list[Row]:
             now=now,
             ago=4 * HOUR,
             subject="Serve avif when the client accepts it",
-            remote=_known("image-proxy"),
+            remote=_answered("image-proxy"),
         ),
         _row(
             "cron-runner",
@@ -796,7 +796,7 @@ def _rest(now: float) -> list[Row]:
             branch=None,
             detached=True,
             subject="Reproducing the missed midnight run",
-            remote=_known("cron-runner"),
+            remote=_answered("cron-runner"),
         ),
         _row(
             "telemetry-agent",
@@ -804,7 +804,7 @@ def _rest(now: float) -> list[Row]:
             ago=10 * HOUR,
             subject="Drop the hostname label from the metrics",
             behind=1,
-            remote=_known("telemetry-agent", behind=True),
+            remote=_answered("telemetry-agent", behind=True),
         ),
         _row(
             "support-bot",
@@ -813,7 +813,7 @@ def _rest(now: float) -> list[Row]:
             branch="feat/handoff",
             subject="Hand the thread to a human after two failures",
             unstaged=3,
-            remote=_known(
+            remote=_answered(
                 "support-bot",
                 prs=(
                     _pr(
@@ -831,7 +831,7 @@ def _rest(now: float) -> list[Row]:
             now=now,
             ago=20 * HOUR,
             subject="Render the VAT breakdown per line",
-            remote=_known("invoice-pdf"),
+            remote=_answered("invoice-pdf"),
         ),
         _row(
             "partner-portal",
@@ -841,14 +841,14 @@ def _rest(now: float) -> list[Row]:
             subject="Bump the framework to 15.4",
             staged=1,
             untracked=1,
-            remote=_known("partner-portal"),
+            remote=_answered("partner-portal"),
         ),
         _row(
             "geo-lookup",
             now=now,
             ago=5 * DAY,
             subject="Refresh the city database",
-            remote=_known("geo-lookup"),
+            remote=_answered("geo-lookup"),
         ),
         _row(
             "session-store",
@@ -856,7 +856,7 @@ def _rest(now: float) -> list[Row]:
             ago=7 * DAY,
             subject="Halve the idle timeout",
             ahead=1,
-            remote=_known("session-store", behind=True),
+            remote=_answered("session-store", behind=True),
         ),
         _row(
             "bench-suite",
@@ -871,7 +871,7 @@ def _rest(now: float) -> list[Row]:
             now=now,
             ago=15 * DAY,
             subject="Backfill the customer region column",
-            remote=_known("migration-scripts"),
+            remote=_answered("migration-scripts"),
         ),
         _row(
             "marketing-site",
@@ -880,7 +880,7 @@ def _rest(now: float) -> list[Row]:
             subject="Swap the hero screenshot",
             dormant=True,
             polled_ago=90 * MINUTE,
-            remote=_known("marketing-site"),
+            remote=_answered("marketing-site"),
         ),
         _row(
             "api-docs-openapi",
@@ -896,7 +896,7 @@ def _rest(now: float) -> list[Row]:
             ago=60 * DAY,
             subject="Switch the prompt to starship",
             ahead=1,
-            remote=_known("dotfiles"),
+            remote=_answered("dotfiles"),
         ),
     ]
 
@@ -947,7 +947,7 @@ _BRANCHES = (
 
 
 class DemoBoard(Board):
-    """A board that answers from the invented rows instead of from disk."""
+    """A board that returns the invented rows instead of reading repos on disk."""
 
     def __init__(self, rows: list[Row], entries: list[Entry], *, read_at: float):
         super().__init__(_demo_config())
@@ -966,7 +966,7 @@ class DemoBoard(Board):
         return list(self._rows)
 
     def read_remote(self, *, force: bool = False, now: float | None = None) -> bool:
-        """Report that the remote reading has not moved, so no repoll follows."""
+        """Report that the remote state has not changed, so no poll follows."""
         return False
 
     @property

@@ -1,7 +1,7 @@
 """Which repos cboard2 watches, how deep it looks, and which it polls rarely.
 
 Every key has a default, so an absent config file is the normal case and not an
-error. A file that exists but holds an unusable value raises
+error. A file that exists but contains an unusable value raises
 :class:`ConfigError` naming the key, rather than falling back and hiding it.
 """
 
@@ -22,7 +22,7 @@ _ENV_CONFIG_PATH = "CBOARD2_CONFIG"
 DEFAULT_ROOTS: tuple[str, ...] = ("~/git",)
 """Searched when no ``roots`` key is set.
 
-Narrower than ``~`` on purpose: a home-wide walk also turns up the clones in
+Narrower than ``~`` on purpose: a home-wide walk also finds the repos in
 ``~/Trash`` and ``~/Library``, which nobody is working in. Add a root for
 anything kept elsewhere.
 """
@@ -42,13 +42,14 @@ DEFAULT_REMOTE = True
 """Whether the dashboard asks each origin about default branches and pull requests.
 
 Set ``remote = false`` to keep cboard2 entirely off the network. Leaving it on
-costs nothing where ``gh`` is missing or unauthed: those repos read as unknown.
+costs nothing where ``gh`` is missing or not authenticated: those repos read as
+unknown.
 """
 
 DEFAULT_ORIGIN_COLORS = True
 """Whether a repo's name is colored by the host and owner of its origin.
 
-Every clone under one owner takes one color, so a table mixing work and
+Every repo under one owner is given one color, so a table mixing work and
 personal repos separates at a glance. Set ``origin_colors = false`` for
 uncolored names. The origin is read from local git config, so this is
 independent of ``remote``.
@@ -58,14 +59,14 @@ DEFAULT_WORKTREES = True
 """Whether a repo's linked worktrees get rows of their own.
 
 A worktree has its own HEAD and its own dirty tree, so it is work the dashboard
-would otherwise hide. Set ``worktrees = false`` to see one row per clone.
+would otherwise hide. Set ``worktrees = false`` to see one row per repo.
 """
 
 DEFAULT_WORKTREE_LIMIT = 5
-"""Worktree rows the dashboard paints per repo before folding the rest away.
+"""Worktree rows the dashboard renders per repo before collapsing the rest.
 
-A repo with thirty worktrees fills the screen on its own, so the rest sit
-behind one row that enter expands. 0 folds every worktree away.
+A repo with thirty worktrees fills the screen on its own, so the rest are
+collapsed into one row that enter expands. 0 collapses every worktree.
 """
 
 
@@ -75,7 +76,10 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Config:
-    """The watch list: where to look, how deep, and what to poll on the slow clock."""
+    """The config: where to look, how deep, and which repos to poll rarely.
+
+    A repo under ``dormant`` is polled once per dormant interval.
+    """
 
     roots: tuple[Path, ...]
     max_depth: int
@@ -91,7 +95,8 @@ class Config:
 def config_path() -> Path:
     """Return the config file path.
 
-    ``CBOARD2_CONFIG`` wins, then ``XDG_CONFIG_HOME``, then ``~/.config``.
+    ``CBOARD2_CONFIG`` is preferred over ``XDG_CONFIG_HOME``, which is preferred
+    over ``~/.config``.
     """
     override = os.environ.get(_ENV_CONFIG_PATH)
     if override:

@@ -1,7 +1,7 @@
 """Tests for ``scripts/check-sdist`` against synthetic tarballs.
 
-The cases are the two ways the tarball goes wrong: a swept-in directory the
-include-list was added to keep out, and a tarball past its ceiling. Building a
+The cases are the two ways the sdist goes wrong: an included directory the
+include-list was added to keep out, and an sdist past its ceiling. Building a
 real sdist would cost seconds per case and pin the test to hatchling's
 behaviour rather than the script's, so each tarball is assembled by hand.
 """
@@ -37,7 +37,7 @@ def _make_tarball(
     members: tuple[str, ...] = CLEAN_MEMBERS,
     payload: bytes = b"x",
 ) -> Path:
-    """Write a gzipped tarball whose members sit under a single root dir."""
+    """Write a gzipped tarball whose members are under a single root dir."""
     src = path.parent / "build"
     with tarfile.open(path, "w:gz") as tar:
         for member in members:
@@ -82,7 +82,7 @@ class TestAccepts:
 
 
 class TestRejects:
-    """Tarballs carrying what the include-list exists to keep out."""
+    """Tarballs that contain what the include-list exists to keep out."""
 
     def test_swept_in_issue_store_fails(self, tmp_path: Path) -> None:
         """.dogcats shipped in 0.1.0 at 839 KiB, which is what started this."""
@@ -105,14 +105,14 @@ class TestRejects:
         assert "assets" in result.stderr
 
     def test_oversized_tarball_fails(self, tmp_path: Path) -> None:
-        """Size is the first gate, so it fails before the entry check runs."""
+        """Size is the first check, so it fails before the entry check runs."""
         path = _make_tarball(tmp_path / f"{ROOT}.tar.gz")
         result = _run("--max-bytes", "10", str(path))
         assert result.returncode != 0
         assert "ceiling" in result.stderr
 
     def test_tarball_without_the_package_fails(self, tmp_path: Path) -> None:
-        """An sdist holding no src/ passes size and entries while being useless."""
+        """An sdist without src/ passes size and entries while being useless."""
         path = _make_tarball(
             tmp_path / f"{ROOT}.tar.gz",
             tuple(m for m in CLEAN_MEMBERS if not m.startswith("src/")),

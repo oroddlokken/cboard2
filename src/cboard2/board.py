@@ -1,9 +1,10 @@
-"""The watch list and its current readings, shared by the CLI and the dashboard.
+"""The repo list and its current readings, shared by the CLI and the dashboard.
 
 Ties the pieces together: :mod:`cboard2.config` says where to look,
 :mod:`cboard2.discovery` finds the repos, :mod:`cboard2.gitstate` reads their
 current state, :mod:`cboard2.activity` reads what happened in them and
-:mod:`cboard2.remote` reads what their origin knows that they do not.
+:mod:`cboard2.remote` reads the commits and pull requests their origin has that
+they do not.
 """
 
 from __future__ import annotations
@@ -33,17 +34,18 @@ if TYPE_CHECKING:
     from cboard2.remote import RemoteState
 
 _READERS = 3
-"""Readers a tick runs at once: the poller, the remote refresh and the reflogs."""
+"""Readers a poll runs at once: the poller, the remote read and the reflogs."""
 
 DEFAULT_FEED_LIMIT = 200
 """Activity entries returned by :meth:`Board.activity` unless asked otherwise."""
 
 RESCAN_INTERVAL = 30.0
-"""Seconds between walks of the roots, so a clone or a deletion is noticed.
+"""Seconds between walks of the roots, so a newly cloned or deleted repo is noticed.
 
 The walk costs about 0.3s over ``~/git``, too much for every 2s poll and
 cheap enough twice a minute. Doubles as the life of the stored repo list, so a
-one-shot ``cboard ls`` reuses a walk another process paid for within the window.
+one-shot ``cboard ls`` reuses a walk another process ran within the rescan
+interval.
 """
 
 
@@ -54,9 +56,9 @@ class Row:
     state: RepoState
     moved_at: float | None
     remote: RemoteState = UNKNOWN
-    """What the last remote read said, or :data:`cboard2.remote.UNKNOWN`.
+    """What the last remote read returned, or :data:`cboard2.remote.UNKNOWN`.
 
-    Defaulted because a caller testing a renderer has no remote reading to
+    Defaulted because a caller testing a renderer has no remote state to
     supply, and unknown is the honest value there.
     """
 
@@ -69,13 +71,15 @@ class Row:
     """
 
     def __post_init__(self) -> None:
-        known = [at for at in (self.moved_at, self.state.last_edit) if at is not None]
-        newest = max(known) if known else float(self.state.head_time or 0)
+        recorded = [
+            at for at in (self.moved_at, self.state.last_edit) if at is not None
+        ]
+        newest = max(recorded) if recorded else float(self.state.head_time or 0)
         object.__setattr__(self, "active_at", newest)
 
 
 class Board:
-    """Holds the repo list and the readers, so callers refresh rather than rebuild."""
+    """Stores the repo list and the readers, so callers refresh rather than rebuild."""
 
     def __init__(
         self,
@@ -97,7 +101,7 @@ class Board:
 
     @property
     def repos(self) -> list[Repo]:
-        """The repos found by the last scan."""
+        """The repos found by the last walk."""
         return self._repos
 
     def rescan(self, *, now: float | None = None) -> list[Repo]:
@@ -105,16 +109,16 @@ class Board:
         return self._scan(time.time() if now is None else now, stored=False)
 
     def _scan(self, moment: float, *, stored: bool) -> list[Repo]:
-        """Take a fresh repo list, from the cache file when ``stored`` allows it.
+        """Take a fresh repo list, from the stored repo list when ``stored`` allows it.
 
-        A caller that arrives while a scan is running waits for it and takes
+        A caller that arrives while a walk is running waits for it and takes
         its result. The dashboard starts its poll thread and its remote thread
-        moments apart and both scan on the first tick, so without this the
+        moments apart and both walk on the first poll, so without this the
         roots are walked twice at once.
         """
-        seen = self._scans
+        scans_before = self._scans
         with self._scan_lock:
-            if self._scans > seen:
+            if self._scans > scans_before:
                 return self._repos
             target = repo_cache_path()
             found = (
@@ -146,19 +150,19 @@ class Board:
     ) -> list[Row]:
         """Poll every due repo and return the rows, most recently active first.
 
-        ``force`` polls dormant repos too, ignoring their interval. ``rescan``
-        walks the roots without waiting for :data:`RESCAN_INTERVAL`, which is
-        what an explicit refresh key asks for. Without either, the repo list is
-        taken on the first call and then every interval, so a repo cloned or
-        deleted while a dashboard is open is picked up. Only the first call may
-        take the list another process stored; every later one walks.
+        ``force`` polls dormant repos too, ignoring their dormant interval.
+        ``rescan`` walks the roots without waiting for :data:`RESCAN_INTERVAL`,
+        which is what the ``r`` key asks for. Without either, the repo list is
+        taken on the first call and then once per rescan interval, so a repo
+        cloned or deleted while a dashboard is open is picked up. Only the first
+        call may take the list another process stored; every later one walks.
 
-        The remote reading is re-derived against the local refs here, never
+        The remote state is re-derived against the local refs here, never
         re-fetched: a pull has to clear the behind marker on the next poll
-        rather than at the end of the network interval.
+        rather than at the end of the remote interval.
 
         The three readers run at once. None of them reads another's answer,
-        and each spends its time waiting on git subprocesses, so the tick
+        and each spends its time waiting on git subprocesses, so the poll
         costs the slowest of the three rather than their sum.
         """
         moment = time.time() if now is None else now
@@ -192,7 +196,7 @@ class Board:
         return (moment - self._scanned_at) >= RESCAN_INTERVAL
 
     def read_remote(self, *, force: bool = False, now: float | None = None) -> bool:
-        """Bring the remote reading up to date, and report whether anything changed.
+        """Bring the remote state up to date, and report whether anything changed.
 
         Kept out of :meth:`refresh` because the two calls take seconds while a
         poll takes a fraction of one. The dashboard drives this from its own
@@ -200,11 +204,12 @@ class Board:
 
         Loads the stored read first, which is often the whole answer: a cache
         written inside ``remote_interval`` leaves nothing for the network to
-        do. ``force`` skips that gate.
+        do. ``force`` skips that check.
 
         Takes the repo list first when nothing has yet. The dashboard starts
         this worker alongside its first poll, and without it the worker would
-        read an empty list and sit out its whole interval before trying again.
+        read an empty list and wait out its whole remote interval before trying
+        again.
         """
         if not self.config.remote:
             return False
@@ -232,8 +237,9 @@ class Board:
         """Return one repo's reflog entries, newest first.
 
         Kept apart from :meth:`activity` because a caller showing one repo
-        would otherwise merge and sort every watched repo's reflog to throw
-        all but one away. An unwatched path has no entries.
+        would otherwise merge and sort the reflog of every repo in the repo
+        list to throw all but one away. A path not in the repo list has no
+        entries.
         """
         repo = self._by_path.get(path)
         if repo is None:
@@ -244,10 +250,10 @@ class Board:
 def group_families(rows: Sequence[Row]) -> list[Row]:
     """Reorder ``rows`` so a repo and its worktrees stay together.
 
-    The rows arrive in whatever order a sort left them. A family lands where
-    its best-placed member was, the repo leads it, and the worktrees keep the
-    order they had — a worktree row shows a directory name and nothing else, so
-    the repo has to be the row above it.
+    The rows arrive in whatever order a sort left them. A family is placed
+    where its best-placed member was, the repo is its first row, and the
+    worktrees keep the order they had — a worktree row shows a directory name
+    and nothing else, so the repo has to be the row above it.
     """
     grouped: dict[Path, list[Row]] = {}
     for row in rows:

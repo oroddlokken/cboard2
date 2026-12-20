@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fails when the source distribution carries anything but the package and its
-# docs. pyproject.toml's [tool.hatch.build.targets.sdist] include-list is what
-# keeps the tarball small, and nothing else catches that section being loosened
-# until the release has shipped.
+# Fails when the source distribution (sdist) contains anything but the package
+# and its docs. pyproject.toml's [tool.hatch.build.targets.sdist] include-list
+# is what keeps the sdist small, and nothing else catches that section being
+# loosened until the release has shipped.
 #
 # The entry check matters as much as the size one. hatchling reads the root
 # .gitignore alone, so a directory a tool gitignores from inside itself is
-# invisible to git status and still lands in the tarball.
+# invisible to git status and is still included in the sdist.
 
 MAX_BYTES=$((1024 * 1024))
 
-# Every top-level name the tarball may contain. hatchling adds PKG-INFO,
+# Every top-level name the sdist may contain. hatchling adds PKG-INFO,
 # pyproject.toml and .gitignore itself; the rest come from the include-list.
 ALLOWED=(
     .gitignore
@@ -25,7 +25,7 @@ ALLOWED=(
     src
 )
 
-# A tarball missing this passes every other check while being useless.
+# An sdist missing this passes every other check while being useless.
 REQUIRED_MEMBER="src/cboard2/__init__.py"
 
 if [[ -t 1 ]]; then
@@ -40,12 +40,12 @@ die()  { printf "${RED}✗${RESET} %s\n" "$*" >&2; exit 1; }
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [--max-bytes N] [<tarball>]
+Usage: $(basename "$0") [--max-bytes N] [<sdist>]
 
 Check a built sdist for unexpected contents and excessive size.
 
 Arguments:
-  <tarball>       Path to the .tar.gz. Defaults to the single dist/*.tar.gz.
+  <sdist>         Path to the .tar.gz. Defaults to the single dist/*.tar.gz.
 
 Options:
   --max-bytes N   Size ceiling in bytes (default: ${MAX_BYTES})
@@ -70,7 +70,7 @@ if [[ -z "$TARBALL" ]]; then
     case ${#candidates[@]} in
         0) die "No dist/*.tar.gz found. Run 'uv build --sdist' first." ;;
         1) TARBALL="${candidates[0]}" ;;
-        *) die "${#candidates[@]} tarballs in dist/. Name one, or clear the directory." ;;
+        *) die "${#candidates[@]} sdists in dist/. Name one, or clear the directory." ;;
     esac
 fi
 
@@ -82,7 +82,7 @@ size=$(wc -c <"$TARBALL" | tr -d ' ')
 if (( size > MAX_BYTES )); then
     die "$(printf 'sdist is %s bytes, over the %s ceiling.' "$size" "$MAX_BYTES")
   Check [tool.hatch.build.targets.sdist] in pyproject.toml, then list the
-  tarball to see what got in: tar tzf $TARBALL"
+  sdist to see what got in: tar tzf $TARBALL"
 fi
 ok "$(printf 'Size %s bytes, under the %s ceiling' "$size" "$MAX_BYTES")"
 
@@ -105,6 +105,6 @@ fi
 ok "$(printf 'Top-level entries all expected (%s)' "$(printf '%s\n' "$entries" | wc -l | tr -d ' ')")"
 
 if ! printf '%s\n' "$members" | grep -qxF "$REQUIRED_MEMBER"; then
-    die "$REQUIRED_MEMBER is missing — the tarball holds no package."
+    die "$REQUIRED_MEMBER is missing — the sdist contains no package."
 fi
 ok "Package present"

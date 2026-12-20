@@ -17,7 +17,7 @@ roots = [
 # Levels below a root to descend.
 max_depth = 1
 
-# Repos polled once per dormant_interval instead of once per tick.
+# Repos polled once per dormant_interval instead of every 2 seconds.
 dormant = []
 dormant_interval = "4h"
 
@@ -48,7 +48,7 @@ def test_every_comment_survives_a_write(tmp_path: Path) -> None:
     for comment in (
         "# Directories to search for git repos.",
         "# Levels below a root to descend.",
-        "# Repos polled once per dormant_interval instead of once per tick.",
+        "# Repos polled once per dormant_interval instead of every 2 seconds.",
         "# Trailing note that must survive.",
     ):
         assert comment in after_add

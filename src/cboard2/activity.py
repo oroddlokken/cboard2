@@ -1,17 +1,17 @@
 """Recent activity per repo, read from git's own reflog.
 
 This is what replaces a Claude Code hook. The reflog already records every HEAD
-movement with a timestamp and a verb, for every clone on disk, going back as
+movement with a timestamp and a verb, for every repo on disk, going back as
 far as git's expiry settings — so activity is read retroactively rather than
 captured as it happens.
 
-Re-reading 100 reflogs on every tick would be waste, so each read is gated on
-the mtime of ``logs/HEAD``: a HEAD movement always writes that file, and
-nothing else does.
+Re-reading 100 reflogs on every poll would be waste, so a repo's reflog is
+read only when the mtime of ``logs/HEAD`` has changed: a HEAD movement always
+writes that file, and nothing else does.
 
-The gate is cold on the first tick, when every repo needs its reflog read, so
-those reads run across a thread pool. Measured on the author's machine: 75
-repos in 0.12s, against 0.61s one after another.
+The mtime check has nothing stored on the first poll, when every repo needs its
+reflog read, so those reads run across a thread pool. Measured on the author's
+machine: 75 repos in 0.12s, against 0.61s one after another.
 """
 
 from __future__ import annotations
@@ -74,10 +74,10 @@ class Branch:
 class ActivityReader:
     """Reads reflogs, skipping any repo whose ``logs/HEAD`` has not moved.
 
-    Holds each repo's entries with the mtime they were read at, as one pair, so
-    a quiet repo costs one ``stat`` per tick instead of a git process. The pair
-    is one dict value because the poll thread and the UI thread both reach this
-    cache, and two dicts can be written out of step.
+    Stores each repo's entries with the mtime they were read at, as one pair,
+    so a quiet repo costs one ``stat`` per poll instead of a git process. The
+    pair is one dict value because the poll thread and the UI thread both
+    access this cache, and two dicts can be written out of step.
     """
 
     def __init__(
@@ -162,9 +162,9 @@ class ActivityReader:
         return merged[:limit]
 
     def forget_absent(self, repos: Iterable[Repo]) -> None:
-        """Drop cached reflogs for repos no longer in the watch list."""
-        live = {repo.path for repo in repos}
-        for path in [key for key in self._cache if key not in live]:
+        """Drop cached reflogs for repos no longer in the repo list."""
+        listed_paths = {repo.path for repo in repos}
+        for path in [key for key in self._cache if key not in listed_paths]:
             del self._cache[path]
 
 

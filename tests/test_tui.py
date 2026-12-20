@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from textual.notifications import SeverityLevel
 
 NEVER = 100_000.0
-"""A refresh interval long enough that only explicit polls fire."""
+"""A poll interval (``refresh_interval``) long enough that only explicit polls run."""
 
 
 def _config(root: Path, *, dormant: tuple[Path, ...] = ()) -> Config:
@@ -101,7 +101,7 @@ def _row(
 
 
 async def _settle(app: CboardApp) -> None:
-    """Wait for the poll worker so the table holds real readings.
+    """Wait for the poll worker so the table contains real readings.
 
     A superseded exclusive poll raises out of ``wait_for_complete``; that is
     the dashboard working, not a failure.
@@ -215,7 +215,7 @@ async def test_a_deleted_repo_is_flagged_until_the_next_rescan(
         shutil.rmtree(git_repo)
 
         # A plain poll stays inside the rescan interval, so the repo is still
-        # on the watch list and renders struck through rather than vanishing.
+        # in the repo list and renders struck through rather than vanishing.
         app.poll()
         await _settle(app)
         await pilot.pause()
@@ -275,7 +275,7 @@ async def test_pressing_r_picks_up_a_new_clone(
 
 
 @pytest.mark.asyncio
-async def test_shift_r_polls_a_dormant_repo_inside_its_window(
+async def test_shift_r_polls_a_dormant_repo_inside_its_dormant_interval(
     tmp_path: Path,
 ) -> None:
     runner = RecordingRunner({"status": "# branch.head main\n"})
@@ -413,7 +413,7 @@ def _keys(app: CboardApp) -> list[str | None]:
 
 
 @pytest.mark.asyncio
-async def test_a_recency_change_does_not_move_the_row(tmp_path: Path) -> None:
+async def test_an_active_at_change_does_not_move_the_row(tmp_path: Path) -> None:
     app = CboardApp(
         _board(tmp_path),
         refresh_interval=NEVER,
@@ -520,7 +520,7 @@ async def test_a_repo_joining_the_visible_set_reorders(tmp_path: Path) -> None:
         await pilot.pause()
         assert _keys(app) == [str(Path("/tmp/beta")), str(Path("/tmp/alpha"))]  # noqa: S108
 
-        # Board hands rows over newest first, which is where gamma lands.
+        # Board passes rows newest first, so gamma is the first row.
         app.apply_rows([_row("gamma", active_at=500.0), *rows])
         await pilot.pause()
         joined = _keys(app)
@@ -553,7 +553,7 @@ class RecordingApp(CboardApp):
     """The dashboard, with its notifications captured instead of shown.
 
     Toasts do not mount under ``run_test()``, so overriding ``notify`` is the
-    only way to see what the app told the user.
+    only way to see what the dashboard told the user.
     """
 
     def __init__(self, *args: object, **kwargs: object) -> None:
@@ -784,7 +784,7 @@ def _record_notes(
     notes: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Collect the app's notifications instead of showing them."""
+    """Collect the dashboard's notifications instead of showing them."""
 
     def note(message: object, **_kwargs: object) -> None:
         notes.append(str(message))
@@ -797,7 +797,7 @@ def _record_severities(
     severities: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Collect the severity of each notification the app raises."""
+    """Collect the severity of each notification the dashboard raises."""
 
     def note(_message: object, **kwargs: object) -> None:
         severities.append(str(kwargs.get("severity", "information")))
@@ -844,28 +844,28 @@ BEHIND = RemoteState(
     default_branch="main",
     default_sha="f" * 40,
     behind_default=True,
-    default_known=True,
-    prs_known=True,
+    default_answered=True,
+    prs_answered=True,
 )
 CURRENT = RemoteState(
     origin="https://github.com/acme/repo.git",
     slug="acme/repo",
     default_branch="main",
     default_sha="f" * 40,
-    default_known=True,
-    prs_known=True,
+    default_answered=True,
+    prs_answered=True,
 )
 BEHIND_BRANCH = RemoteState(
     origin="https://github.com/acme/repo.git",
     slug="acme/repo",
     default_branch="main",
     default_sha="f" * 40,
-    default_known=True,
-    prs_known=True,
+    default_answered=True,
+    prs_answered=True,
     branch="fix",
     branch_remote="fix",
     branch_sha="e" * 40,
-    branch_known=True,
+    branch_answered=True,
     behind_branch=True,
 )
 
@@ -924,7 +924,7 @@ def test_the_origin_color_is_hashed_once_per_host_and_owner() -> None:
     assert _origin_color.cache_info().misses == 1
 
 
-def test_repo_name_carries_the_origin_color(tmp_path: Path) -> None:
+def test_repo_name_has_the_origin_color(tmp_path: Path) -> None:
     row = _row("a", remote=replace(UNKNOWN, origin="git@github.com:ove/one.git"))
     here = replace(row, state=replace(row.state, path=tmp_path))
     gone = replace(row, state=replace(row.state, path=tmp_path / "deleted"))
@@ -948,22 +948,22 @@ def test_a_repo_that_gains_an_origin_repaints_its_name(tmp_path: Path) -> None:
 
 
 def test_pr_column_counts_drafts_apart() -> None:
-    two = RemoteState(prs_known=True, prs=(_pr(9, draft=True), _pr(7)))
+    two = RemoteState(prs_answered=True, prs=(_pr(9, draft=True), _pr(7)))
     three = RemoteState(
-        prs_known=True,
+        prs_answered=True,
         prs=(_pr(9, draft=True), _pr(8, draft=True), _pr(7)),
     )
-    plain = RemoteState(prs_known=True, prs=(_pr(7),))
+    plain = RemoteState(prs_answered=True, prs=(_pr(7),))
 
     assert pr_text(_row("a", remote=two)).plain == "2 (1 draft)"
     assert pr_text(_row("b", remote=three)).plain == "3 (2 drafts)"
     assert pr_text(_row("c", remote=plain)).plain == "1"
-    assert pr_text(_row("d", remote=RemoteState(prs_known=True))).plain == "—"
+    assert pr_text(_row("d", remote=RemoteState(prs_answered=True))).plain == "—"
     assert pr_text(_row("e")).plain == "?"
 
 
 def _column_width(app: CboardApp, label: str) -> int:
-    """Return the width the table holds for the column headed ``label``."""
+    """Return the content width of the column headed ``label``."""
     column = list(_table(app).columns.values())[_COLUMNS.index(label)]
     return column.content_width
 
@@ -972,7 +972,7 @@ def _column_width(app: CboardApp, label: str) -> int:
 async def test_a_remote_read_widens_the_pr_column(tmp_path: Path) -> None:
     """The table opens before the read, so the PR cell arrives wider than its column."""
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER)
-    reviewed = RemoteState(review_prs_known=True, review_prs=(_pr(7),))
+    reviewed = RemoteState(review_prs_answered=True, review_prs=(_pr(7),))
 
     async with app.run_test() as pilot:
         await _settle(app)
@@ -994,7 +994,7 @@ async def test_a_remote_read_widens_the_pr_column(tmp_path: Path) -> None:
 async def test_a_shorter_cell_leaves_the_column_width_alone(tmp_path: Path) -> None:
     """A narrower cell must not send Textual over every cell in the column."""
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER)
-    reviewed = RemoteState(review_prs_known=True, review_prs=(_pr(7),))
+    reviewed = RemoteState(review_prs_answered=True, review_prs=(_pr(7),))
 
     async with app.run_test() as pilot:
         await _settle(app)
@@ -1010,7 +1010,7 @@ async def test_a_shorter_cell_leaves_the_column_width_alone(tmp_path: Path) -> N
     assert narrowed == wide
 
 
-def test_behind_filter_keeps_only_repos_missing_the_remote_tip() -> None:
+def test_behind_filter_keeps_only_repos_missing_the_origin_tip() -> None:
     rows = [
         _row("stale", remote=BEHIND),
         _row("branch", remote=BEHIND_BRANCH),
@@ -1024,10 +1024,10 @@ def test_behind_filter_keeps_only_repos_missing_the_remote_tip() -> None:
 
 
 def test_prs_filter_keeps_only_repos_with_an_open_pr() -> None:
-    with_pr = RemoteState(prs_known=True, prs=(_pr(3),))
+    with_pr = RemoteState(prs_answered=True, prs=(_pr(3),))
     rows = [
         _row("mine", remote=with_pr),
-        _row("none", remote=RemoteState(prs_known=True)),
+        _row("none", remote=RemoteState(prs_answered=True)),
         _row("mute"),
     ]
 
@@ -1039,7 +1039,7 @@ def test_prs_filter_keeps_only_repos_with_an_open_pr() -> None:
 @pytest.mark.asyncio
 async def test_pressing_b_and_p_narrow_the_table(tmp_path: Path) -> None:
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
-    with_pr = RemoteState(prs_known=True, prs=(_pr(3),))
+    with_pr = RemoteState(prs_answered=True, prs=(_pr(3),))
 
     async with app.run_test() as pilot:
         await _settle(app)
@@ -1070,9 +1070,9 @@ def test_the_detail_screen_lists_open_prs_and_the_remote_state(
         default_branch="main",
         default_sha="f" * 40,
         behind_default=True,
-        default_known=True,
+        default_answered=True,
         prs=(_pr(9, draft=True), _pr(7)),
-        prs_known=True,
+        prs_answered=True,
     )
     screen = DetailScreen(
         _row("repo", remote=state),
@@ -1084,7 +1084,7 @@ def test_the_detail_screen_lists_open_prs_and_the_remote_state(
     prs = screen.prs_content(0.0).plain
 
     assert "acme/repo" in remote
-    assert "has commits" in remote
+    assert "main is behind origin/main" in remote
     assert "#9" in prs
     assert "draft" in prs
     assert "#7" in prs
@@ -1102,8 +1102,8 @@ def test_the_detail_screen_reports_the_branch_and_the_default_branch(
 
     remote = screen.remote_content().plain
 
-    assert "origin/fix has commits this branch has not pulled" in remote
-    assert f"remote tip {'e' * 40}" in remote
+    assert "this branch is behind origin/fix" in remote
+    assert f"origin tip {'e' * 40}" in remote
     assert "main is current" in remote
 
 
@@ -1114,8 +1114,8 @@ def test_the_detail_screen_labels_a_repo_off_github_by_its_origin(
         origin="git@git.example.com:acme/repo.git",
         default_branch="trunk",
         default_sha="f" * 40,
-        default_known=True,
-        prs_known=True,
+        default_answered=True,
+        prs_answered=True,
     )
     screen = DetailScreen(
         _row("repo", remote=state), _board(tmp_path), clock=lambda: 0.0
@@ -1132,7 +1132,7 @@ def test_the_detail_screen_says_so_when_there_is_no_origin(tmp_path: Path) -> No
     assert screen.remote_content().plain == "no origin"
 
 
-def test_a_pr_heading_carries_a_link_and_the_url_stays_plain() -> None:
+def test_a_pr_heading_has_a_link_and_the_url_stays_plain() -> None:
     pr = PullRequest(
         number=24,
         title="chore: bump alz-addon-resources",
@@ -1156,7 +1156,7 @@ def test_a_pr_heading_carries_a_link_and_the_url_stays_plain() -> None:
     ]
 
 
-def test_a_draft_marker_sits_outside_the_link() -> None:
+def test_a_draft_marker_is_outside_the_link() -> None:
     pr = PullRequest(
         number=9,
         title="Parked",
@@ -1174,7 +1174,7 @@ def test_a_draft_marker_sits_outside_the_link() -> None:
     ]
 
 
-def test_a_title_holding_markup_renders_literally() -> None:
+def test_a_title_containing_markup_renders_literally() -> None:
     pr = PullRequest(
         number=3,
         title="Fix [WIP] handling of [a][b]",
@@ -1218,7 +1218,7 @@ def test_a_pr_line_parses_through_textuals_markup(title: str) -> None:
     assert "draft" in content.plain
 
 
-def test_a_url_holding_a_quote_is_not_linked() -> None:
+def test_a_url_containing_a_quote_is_not_linked() -> None:
     pr = PullRequest(
         number=5,
         title="Odd url",
@@ -1329,7 +1329,7 @@ async def test_a_second_shift_p_does_not_start_a_second_pull(
         await _settle(app)
 
     assert len(runs) == 1
-    assert "stale is already pulling" in second
+    assert "stale is already being pulled" in second
 
 
 @pytest.mark.asyncio
@@ -1387,7 +1387,7 @@ async def test_shift_a_pulls_every_visible_repo_that_is_behind(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A repo already at the remote tip is left alone, and so is an unread one."""
+    """A repo already at the origin tip is left alone, and so is an unread one."""
     runs: list[Path] = []
 
     def recording_pull(root: Path, **_kwargs: object) -> Outcome:
@@ -1502,7 +1502,7 @@ async def test_shift_a_pulls_nothing_when_no_repo_is_behind(
         await pilot.pause()
 
     assert runs == []
-    assert notes == ["no visible repo is behind its remote"]
+    assert notes == ["no visible repo is behind its origin"]
 
 
 @pytest.mark.asyncio
@@ -1569,7 +1569,7 @@ async def test_a_second_shift_a_does_not_queue_a_repo_twice(
         await _settle(app)
 
     assert len(runs) == 1
-    assert "every repo behind its remote is already pulling" in second
+    assert "every repo behind its origin is already being pulled" in second
 
 
 @pytest.mark.asyncio
@@ -1594,7 +1594,7 @@ async def test_shift_a_on_an_empty_table_pulls_nothing(
         await pilot.pause()
 
     assert runs == []
-    assert notes == ["no visible repo is behind its remote"]
+    assert notes == ["no visible repo is behind its origin"]
 
 
 def test_name_order_puts_a_worktree_under_its_repo() -> None:
@@ -1637,23 +1637,23 @@ def test_grouping_leaves_a_worktree_whose_repo_is_filtered_out() -> None:
     assert group_families(rows) == rows
 
 
-_HUB = Path("/tmp/hub")  # noqa: S108 — never touched, only rendered
-_HUB_GIT = _HUB / ".git"
+_REPO = Path("/tmp/repo")  # noqa: S108 — never touched, only rendered
+_REPO_GIT = _REPO / ".git"
 
 
 def _family(count: int, *, newest: float = 1000.0) -> list[Row]:
-    """Return the hub repo and ``count`` worktrees under it, newest first."""
+    """Return the repo and ``count`` of its worktrees, newest first."""
     return [
-        _row("hub", active_at=newest + 1),
+        _row("repo", active_at=newest + 1),
         *(
-            _row(f"tree{index:02d}", active_at=newest - index, main_git_dir=_HUB_GIT)
+            _row(f"tree{index:02d}", active_at=newest - index, main_git_dir=_REPO_GIT)
             for index in range(count)
         ),
     ]
 
 
 def _names(painted: list[Row | Fold]) -> list[str]:
-    """Return the repo names painted, leaving the fold rows out."""
+    """Return the repo names rendered, leaving the fold rows out."""
     return [entry.state.name for entry in painted if isinstance(entry, Row)]
 
 
@@ -1661,9 +1661,9 @@ def test_worktrees_over_the_limit_fold_into_one_row() -> None:
     painted = cap_worktrees(_family(15), limit=5)
     folds = [entry for entry in painted if isinstance(entry, Fold)]
 
-    assert _names(painted) == ["hub", "tree00", "tree01", "tree02", "tree03", "tree04"]
+    assert _names(painted) == ["repo", "tree00", "tree01", "tree02", "tree03", "tree04"]
     assert [(fold.family, fold.total, fold.hidden) for fold in folds] == [
-        (_HUB_GIT, 15, 10),
+        (_REPO_GIT, 15, 10),
     ]
     assert painted[-1] is folds[0]
 
@@ -1675,31 +1675,31 @@ def test_a_repo_at_the_limit_gets_no_fold_row() -> None:
     assert len(_names(painted)) == 6
 
 
-def test_the_fold_keeps_the_worktrees_with_the_newest_activity() -> None:
+def test_the_fold_keeps_the_most_recently_active_worktrees() -> None:
     rows = _family(4)
-    rows.append(_row("stale", active_at=1.0, main_git_dir=_HUB_GIT))
-    rows.append(_row("fresh", active_at=5000.0, main_git_dir=_HUB_GIT))
+    rows.append(_row("stale", active_at=1.0, main_git_dir=_REPO_GIT))
+    rows.append(_row("fresh", active_at=5000.0, main_git_dir=_REPO_GIT))
 
     painted = cap_worktrees(sort_rows(rows, "name"), limit=2)
 
-    assert _names(painted) == ["hub", "fresh", "tree00"]
+    assert _names(painted) == ["repo", "fresh", "tree00"]
 
 
-def test_worktrees_tied_on_activity_keep_the_listed_order() -> None:
+def test_worktrees_tied_on_active_at_keep_the_listed_order() -> None:
     rows = [
-        _row("hub", active_at=100.0),
-        _row("first", active_at=7.0, main_git_dir=_HUB_GIT),
-        _row("second", active_at=7.0, main_git_dir=_HUB_GIT),
-        _row("third", active_at=7.0, main_git_dir=_HUB_GIT),
+        _row("repo", active_at=100.0),
+        _row("first", active_at=7.0, main_git_dir=_REPO_GIT),
+        _row("second", active_at=7.0, main_git_dir=_REPO_GIT),
+        _row("third", active_at=7.0, main_git_dir=_REPO_GIT),
     ]
 
     painted = cap_worktrees(rows, limit=2)
 
-    assert _names(painted) == ["hub", "first", "second"]
+    assert _names(painted) == ["repo", "first", "second"]
 
 
 def test_an_expanded_family_paints_every_worktree() -> None:
-    painted = cap_worktrees(_family(15), expanded={_HUB_GIT}, limit=5)
+    painted = cap_worktrees(_family(15), expanded={_REPO_GIT}, limit=5)
     folds = [entry for entry in painted if isinstance(entry, Fold)]
 
     assert len(_names(painted)) == 16
@@ -1707,8 +1707,8 @@ def test_an_expanded_family_paints_every_worktree() -> None:
 
 
 def test_the_fold_row_names_the_key_that_changes_it() -> None:
-    collapsed = fold_cells(Fold(family=_HUB_GIT, total=15, hidden=10))
-    expanded = fold_cells(Fold(family=_HUB_GIT, total=15, hidden=0))
+    collapsed = fold_cells(Fold(family=_REPO_GIT, total=15, hidden=10))
+    expanded = fold_cells(Fold(family=_REPO_GIT, total=15, hidden=0))
 
     assert len(collapsed) == len(_COLUMNS)
     assert collapsed[0].plain == "  ⑂ 10 more worktrees"
@@ -1742,16 +1742,16 @@ async def test_enter_on_the_fold_row_expands_then_collapses(tmp_path: Path) -> N
         collapsed = _keys(app)
         subtitle_folded = app.sub_title
 
-    fold_key = f"fold:{_HUB_GIT}"
+    fold_key = f"fold:{_REPO_GIT}"
     assert folded == [
-        str(_HUB),
+        str(_REPO),
         *(str(Path("/tmp") / f"tree{index:02d}") for index in range(5)),  # noqa: S108
         fold_key,
     ]
     assert len(expanded) == 10
     assert expanded[-1] == fold_key
     assert collapsed == folded
-    assert "3 worktrees folded" in subtitle_folded
+    assert "3 worktrees collapsed" in subtitle_folded
     assert "folded" not in subtitle_expanded
 
 
@@ -1921,7 +1921,7 @@ def _state_row(
     unstaged: int = 0,
     stashed: int = 0,
 ) -> Row:
-    """Build a row carrying the working-tree fields the State column reads."""
+    """Build a row with the working-tree fields the State column is rendered from."""
     state = RepoState(
         path=Path("/tmp/repo"),  # noqa: S108 — never touched, only rendered
         name="repo",
@@ -1937,14 +1937,14 @@ def _state_row(
     return Row(state=state, moved_at=0.0)
 
 
-def test_the_state_cell_reds_a_repo_stopped_mid_rebase() -> None:
+def test_the_state_cell_reds_a_repo_with_a_rebase_in_progress() -> None:
     cell = state_text(_state_row(operation="rebase", unmerged=2, unstaged=1))
 
     assert cell.plain == "rebase U2 M1"
     assert str(cell.style) == "red"
 
 
-def test_the_state_cell_yellows_ordinary_dirt_and_dims_a_lone_stash() -> None:
+def test_the_state_cell_yellows_dirty_counts_and_dims_a_lone_stash() -> None:
     dirty = state_text(_state_row(unstaged=2))
     stashed = state_text(_state_row(stashed=1))
 
@@ -1953,7 +1953,7 @@ def test_the_state_cell_yellows_ordinary_dirt_and_dims_a_lone_stash() -> None:
     assert state_text(_state_row()).plain == "clean"
 
 
-def test_the_detail_screen_reports_the_halted_operation_and_the_stash(
+def test_the_detail_screen_reports_the_operation_in_progress_and_the_stash(
     tmp_path: Path,
 ) -> None:
     screen = DetailScreen(
@@ -1965,10 +1965,10 @@ def test_the_detail_screen_reports_the_halted_operation_and_the_stash(
     text = screen.working_content().plain
 
     assert "cherry-pick in progress, unfinished" in text
-    assert "1 conflicted path" in text
-    assert "2 stashes" in text
+    assert "1 unmerged path" in text
+    assert "2 stash entries" in text
     assert (
-        "nothing halted"
+        "no operation in progress"
         in DetailScreen(
             _state_row(),
             _board(tmp_path),
@@ -1979,11 +1979,11 @@ def test_the_detail_screen_reports_the_halted_operation_and_the_stash(
     )
 
 
-def test_the_pr_cell_counts_the_review_queue_beside_the_users_own() -> None:
+def test_the_pr_cell_counts_the_review_requested_prs_beside_the_users_own() -> None:
     state = RemoteState(
-        prs_known=True,
+        prs_answered=True,
         prs=(replace(_pr(3), checks="passing"),),
-        review_prs_known=True,
+        review_prs_answered=True,
         review_prs=(_pr(8), _pr(9)),
     )
 
@@ -1995,9 +1995,9 @@ def test_the_pr_cell_counts_the_review_queue_beside_the_users_own() -> None:
 
 def test_the_pr_cell_reds_a_failing_check_of_the_users_own() -> None:
     state = RemoteState(
-        prs_known=True,
+        prs_answered=True,
         prs=(replace(_pr(3), checks="failing"),),
-        review_prs_known=True,
+        review_prs_answered=True,
     )
 
     cell = pr_text(_row("repo", remote=state))
@@ -2010,16 +2010,19 @@ def test_the_pr_cell_stays_unknown_until_a_search_answers() -> None:
     assert pr_text(_row("repo")).plain == "?"
     assert (
         pr_text(
-            _row("repo", remote=RemoteState(prs_known=True, review_prs_known=True)),
+            _row(
+                "repo",
+                remote=RemoteState(prs_answered=True, review_prs_answered=True),
+            ),
         ).plain
         == "—"
     )
 
 
-def test_the_detail_screen_lists_the_prs_awaiting_review(tmp_path: Path) -> None:
+def test_the_detail_screen_lists_the_review_requested_prs(tmp_path: Path) -> None:
     state = RemoteState(
-        prs_known=True,
-        review_prs_known=True,
+        prs_answered=True,
+        review_prs_answered=True,
         review_prs=(replace(_pr(12), checks="failing"),),
     )
     screen = DetailScreen(
@@ -2100,7 +2103,7 @@ async def test_a_cancelled_poll_does_not_apply_its_rows(
 
 
 @pytest.mark.asyncio
-async def test_a_poll_that_raises_notifies_and_leaves_the_app_running(
+async def test_a_poll_that_raises_notifies_and_leaves_the_dashboard_running(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2128,7 +2131,7 @@ async def test_a_poll_that_raises_notifies_and_leaves_the_app_running(
 
 
 @pytest.mark.asyncio
-async def test_a_remote_read_that_raises_notifies_and_leaves_the_app_running(
+async def test_a_remote_read_that_raises_notifies_and_leaves_the_dashboard_running(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2160,7 +2163,10 @@ async def test_a_pull_that_raises_releases_the_path_and_notifies(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the release, that repo would refuse every later pull."""
+    """Without the release, the path would stay in ``_pulling``.
+
+    Every later pull of that repo would then be skipped.
+    """
 
     def exploding_pull(_root: Path, **_kwargs: object) -> Outcome:
         message = "git blew up"
@@ -2189,7 +2195,7 @@ async def test_a_pull_that_raises_releases_the_path_and_notifies(
 
 
 async def _wait_for_a_pull(started: threading.Semaphore) -> bool:
-    """Wait off the event loop for one more pull worker to reach its git call."""
+    """Wait off the event loop for one more pull worker to call the patched pull."""
     return await asyncio.to_thread(started.acquire, timeout=5.0)
 
 
@@ -2259,9 +2265,9 @@ def test_the_pr_cell_reads_the_checks_state_once_per_row(
 
     monkeypatch.setattr("cboard2.tui.worst_checks", counting_worst)
     state = RemoteState(
-        prs_known=True,
+        prs_answered=True,
         prs=(replace(_pr(3), checks="failing"),),
-        review_prs_known=True,
+        review_prs_answered=True,
         review_prs=(_pr(8),),
     )
 

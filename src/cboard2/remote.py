@@ -7,36 +7,37 @@ never fetches: a poll that rewrote ``refs/remotes/origin/*`` under the user
 would change what their next ``git log`` shows.
 
 Three network calls cover every repo. Two ``gh search prs`` calls return every
-open PR the user authored and every one waiting on their review, anywhere; one
+open pull request the user authored and every review-requested pull request,
+anywhere; one
 batched GraphQL query then returns each repo's default branch and its tip, the
 tip of whatever branch is checked out in each of its worktrees, the merged pull
 request that came off each of those branches, and the checks rollup of every PR
-the searches found on a watched repo. Measured on the
+the searches found on a repo in the repo list. Measured on the
 author's machine: 66 repos in one query took 4.4s, against 1.7s per repo for
 ``git ls-remote`` — which is why the query is batched and why the read runs on
-its own slow interval rather than the 2s poll tick.
+``remote_interval`` rather than on every 2-second poll.
 
 The searches run before the query because the query needs their PR numbers.
 They run alongside the three local git batches, which need nothing from them.
 
-A branch name reaches that query as a GraphQL variable, never as text spliced
+A branch name is passed to that query as a GraphQL variable, never as text spliced
 into it. Git allows a double quote in a branch name, and the query is a string.
 
 An origin that is not on github.com gets ``git ls-remote --symref origin HEAD``
 instead, with the same branches named as extra refs, one call per repo on the
-same slow clock. It reads refs and writes none, so the rule above holds for it
-too.
+same ``remote_interval``. It reads refs and writes none, so the rule above holds
+for it too.
 
 A checkout is compared against the branch its upstream names, or against the
 same name on ``origin`` when it tracks nothing. A branch tracking some other
 remote is left unanswered rather than measured against an origin branch that
 happens to share its name.
 
-The read runs on two clocks. :meth:`RemoteReader.read` asks GitHub on the slow
-one; :meth:`RemoteReader.refresh_local` recomputes whether the answer has been
-merged in yet, from the local refs, on every poll. Without that split a pull
-stays invisible for the rest of the network interval, which is the whole
-question the column exists to answer.
+The read runs on two intervals. :meth:`RemoteReader.read` queries GitHub once
+per ``remote_interval``; :meth:`RemoteReader.refresh_local` recomputes whether
+the answer has been merged in yet, from the local refs, on every poll. Without
+that split a pull stays invisible for the rest of the remote interval, which is
+the whole question the column exists to answer.
 
 Everything degrades to unknown. A missing ``gh``, an expired token, an
 unreachable host and a repo that was deleted upstream all leave the row saying
@@ -70,10 +71,11 @@ if TYPE_CHECKING:
     type CacheLoader = Callable[[], Cached | None]
     type CacheSaver = Callable[[Cached], bool]
     type _Patch = Callable[[RemoteState], RemoteState]
-    """A pending edit to one repo's state, carrying fields rather than a whole one.
+    """A pending edit to one repo's state that sets fields rather than replacing
+    the whole state.
 
-    Applied to whatever state is live when it lands, so a network read that
-    finished while the patch was being computed keeps its answers.
+    Applied to whatever state is current when the patch is applied, so a remote
+    read that finished while the patch was being computed keeps its answers.
     """
 
     type _Chunk = tuple[
@@ -105,7 +107,7 @@ faster than this buys nothing.
 PROBE_TIMEOUT = 5.0
 """Seconds a batch of ls-remote probes gets before the stragglers are dropped.
 
-One unreachable origin would otherwise hold the batch for the full
+One unreachable origin would otherwise block the batch for the full
 :data:`LS_REMOTE_TIMEOUT`, and its repo reads unknown either way.
 """
 
@@ -121,18 +123,21 @@ _READ_PHASES = 4
 """Phases of a read that run at once: two local git batches and two searches."""
 
 REF_STAT_CAP = 400
-"""Ref files a family's staleness check may stat before it gives up.
+"""Ref files a family's ref mark may stat before it gives up.
 
-A family over the cap is read on every poll instead of gated. A missed ref
-change would leave a behind marker up that the user has already pulled away,
-which costs more than the subprocess the gate saves.
+A family over the cap is read on every poll instead of only when its ref mark
+changes. A missed ref change would leave a behind marker up that the user has
+already pulled away, which costs more than the subprocess the ref mark saves.
 """
 
 BATCH_SIZE = 30
 """Repos per GraphQL query, run as one batch across the pool."""
 
 PR_SEARCH_LIMIT = 100
-"""Open PRs the search returns. A user past this has the oldest ones dropped."""
+"""Open pull requests the search returns.
+
+A user past this has the oldest ones dropped.
+"""
 
 ORIGIN = "origin"
 """The one remote this module reads. A branch tracking another is left alone."""
@@ -172,7 +177,7 @@ _REVIEW_SEARCH_ARGS = (
     "--limit",
     str(PR_SEARCH_LIMIT),
 )
-"""The second search: PRs someone has asked the user to review."""
+"""The second search: review-requested pull requests."""
 
 CHECKS_UNKNOWN = "unknown"
 CHECKS_NONE = "none"
@@ -193,7 +198,7 @@ _ROLLUP_STATES = MappingProxyType(
 
 A PR whose head commit has no rollup reads :data:`CHECKS_NONE` — no checks are
 configured — which is a different answer from :data:`CHECKS_UNKNOWN`, where the
-query never reached it.
+query returned nothing for it.
 """
 
 _CHECKS_ORDER = (CHECKS_FAILING, CHECKS_PENDING, CHECKS_PASSING, CHECKS_NONE)
@@ -266,7 +271,7 @@ def worst_checks(prs: Sequence[PullRequest]) -> str:
     """Return the state of the PR most worth looking at among ``prs``.
 
     A failing PR outranks a pending one and a pending one a passing one, so one
-    cell can stand for a repo holding several.
+    cell can show the state of a repo with several.
     """
     states = {pr.checks for pr in prs}
     return next((state for state in _CHECKS_ORDER if state in states), CHECKS_UNKNOWN)
@@ -281,9 +286,9 @@ def checks_mark(state: str) -> str:
 class RemoteState:
     """What the last remote read established about one repo.
 
-    The two ``known`` flags are separate because the two calls fail
-    separately: an expired token blanks both, a repo deleted upstream blanks
-    only its default branch.
+    The ``default_answered`` and ``prs_answered`` flags are separate because
+    the two calls fail separately: an expired token blanks both, a repo
+    deleted upstream blanks only its default branch.
     """
 
     origin: str | None = None
@@ -292,31 +297,31 @@ class RemoteState:
     slug: str | None = None
     default_branch: str | None = None
     default_sha: str | None = None
-    default_known: bool = False
+    default_answered: bool = False
     prs: tuple[PullRequest, ...] = ()
-    prs_known: bool = False
+    prs_answered: bool = False
     review_prs: tuple[PullRequest, ...] = ()
-    """Open PRs on this repo that have asked the user for a review."""
+    """Review-requested pull requests open on this repo."""
 
-    review_prs_known: bool = False
-    """Whether the review search succeeded. Separate from ``prs_known``: the two
+    review_prs_answered: bool = False
+    """Whether the review search succeeded. Separate from ``prs_answered``: the two
     searches fail separately, and an empty result is a real answer for either."""
 
     prs_truncated: bool = False
-    """Whether the authored search hit :data:`PR_SEARCH_LIMIT` and dropped PRs.
+    """Whether the authored search hit :data:`PR_SEARCH_LIMIT` and dropped some.
 
     The result count is the only signal gh gives, so a user with exactly that
-    many open PRs reads as truncated too.
+    many open pull requests reads as truncated too.
     """
 
     review_prs_truncated: bool = False
-    """The same for the search that found the PRs waiting on the user's review."""
+    """The same for the search that found the review-requested pull requests."""
 
     behind_default: bool = False
-    """Whether the remote tip is missing from the local default branch.
+    """Whether the origin tip is missing from the local default branch.
 
     Not decided by the network. :meth:`RemoteReader.refresh_local` recomputes
-    it every poll, so a pull clears it without waiting for the next network
+    it every poll, so a pull clears it without waiting for the next remote
     read.
     """
 
@@ -337,7 +342,7 @@ class RemoteState:
     branch_sha: str | None = None
     """The origin's tip of ``branch_remote``, or None when it has no such branch."""
 
-    branch_known: bool = False
+    branch_answered: bool = False
     """Whether the read reached an origin that could answer about ``branch``."""
 
     behind_branch: bool = False
@@ -355,7 +360,7 @@ class RemoteState:
 
     @property
     def draft_count(self) -> int:
-        """How many of the open PRs are drafts."""
+        """How many of the open pull requests are drafts."""
         return sum(1 for pr in self.prs if pr.draft)
 
 
@@ -376,7 +381,7 @@ _NO_CHECKS: Mapping[str, Sequence[int]] = MappingProxyType({})
 
 @dataclass(frozen=True, slots=True)
 class Cached:
-    """One remote read, in the shape that survives between processes.
+    """One remote read, in the shape written to the cache file for the next process.
 
     Only what the network decided. The two behind markers are absent on
     purpose: they come from the local refs, so a stored copy would keep
@@ -390,29 +395,29 @@ class Cached:
     branches: Mapping[str, Mapping[str, str]] = _NO_BRANCHES
     """Slug to the tip of each branch the read asked about by name.
 
-    Stored so a restart inside the read interval still knows where the origin's
-    copy of the checked-out branch stood, rather than waiting out the interval
-    with the column blank.
+    Stored so a restart inside the remote interval still has the origin tip of
+    the checked-out branch, rather than waiting out the interval with the column
+    blank.
     """
 
     prs: Mapping[str, tuple[PullRequest, ...]] = _NO_PRS
-    prs_known: bool = False
+    prs_answered: bool = False
     """Whether the search that produced ``prs`` succeeded.
 
     False and an empty ``prs`` are different answers: the first is a failed
-    search, the second a user with no open PRs anywhere.
+    search, the second a user with no open pull requests anywhere.
     """
 
     review_prs: Mapping[str, tuple[PullRequest, ...]] = _NO_PRS
-    review_prs_known: bool = False
-    """The same pair for the PRs waiting on the user's review."""
+    review_prs_answered: bool = False
+    """The same pair for the review-requested pull requests."""
 
     prs_truncated: bool = False
     review_prs_truncated: bool = False
     """Whether each search hit :data:`PR_SEARCH_LIMIT`.
 
-    Stored so a restart inside the read interval keeps telling the user their
-    list is short, rather than showing 100 PRs as if they were all of them.
+    Stored so a restart inside the remote interval keeps telling the user their
+    list is short, rather than showing 100 pull requests as if they were all of them.
     """
 
     merged: Mapping[str, Mapping[str, MergedPR]] = _NO_MERGED
@@ -428,7 +433,8 @@ def run_gh(args: Sequence[str]) -> str | None:
 
     The exit code is deliberately ignored. A batched query naming one repo that
     was deleted upstream exits non-zero with the other 65 answers still on
-    stdout, and discarding that would blank every row over one dead clone.
+    stdout, and discarding that would blank every row over one repo deleted
+    upstream.
     """
     if shutil.which("gh") is None:
         return None
@@ -446,10 +452,10 @@ def run_gh(args: Sequence[str]) -> str | None:
 
 
 def run_ls_remote(root: Path, args: Sequence[str]) -> str | None:
-    """Run one git call that talks to a remote; return stdout, or None on failure.
+    """Run one git call that connects to a remote; return stdout, or None on failure.
 
     The environment makes every credential prompt fail rather than wait: a
-    worker blocked on a passphrase holds the read open until its timeout.
+    worker blocked on a passphrase keeps the read running until its timeout.
     """
     ssh = os.environ.get("GIT_SSH_COMMAND", "ssh")
     env = {
@@ -477,7 +483,7 @@ def leaders(repos: Sequence[Repo]) -> list[Repo]:
     """Return one repo per family, in the order given.
 
     A repo and its linked worktrees share ``refs``, so the origin URL and the
-    branch tips are one answer for the whole group. Reading them per row would
+    branch tips are one answer for the whole family. Reading them per row would
     run the same git call once per worktree and put the same slug into the
     query more than once.
     """
@@ -499,7 +505,7 @@ def ref_mark(family: Path) -> tuple[float, int, float, float] | None:
     marks that compare equal mean neither batch can have a new answer, so the
     poll reuses the last one.
 
-    None means the caller has to run both batches: the family holds more ref
+    None means the caller has to run both batches: the family has more ref
     files than :data:`REF_STAT_CAP`, or its git directory cannot be read and
     nothing here would notice the refs moving.
     """
@@ -728,7 +734,7 @@ def build_query(
     index is its alias because a slug is not a legal GraphQL name.
 
     A PR number is written into the query text rather than bound, because it
-    reaches here as an ``int`` off a JSON parse. A branch name is a string the
+    is passed here as an ``int`` parsed from JSON. A branch name is a string the
     user chose and stays a variable.
     """
     nested: dict[str, list[str]] = {}
@@ -878,7 +884,7 @@ def parse_check_states(
     """Map each asked-about PR to its head commit's checks state, by slug and number.
 
     A PR whose repository entry is missing is left out and stays
-    :data:`CHECKS_UNKNOWN`; one whose head commit carries no rollup reads
+    :data:`CHECKS_UNKNOWN`; one whose head commit has no rollup reads
     :data:`CHECKS_NONE`, which is the answer that no checks run here.
     """
     payload = as_dict(_load(text))
@@ -934,9 +940,9 @@ def check_lookups(
     slugs: Sequence[str],
     *searches: Mapping[str, tuple[PullRequest, ...]] | None,
 ) -> dict[str, list[int]]:
-    """Return the PR numbers to ask about, per watched slug.
+    """Return the PR numbers to ask about, per slug in the repo list.
 
-    Only the repos on the watch list: the searches cover every repo the user
+    Only the repos on the repo list: the searches cover every repo the user
     touches anywhere, and a rollup for a PR that gets no row is a field nobody
     reads. One PR found by both searches is asked about once.
     """
@@ -953,7 +959,7 @@ def parse_prs(text: str) -> dict[str, tuple[PullRequest, ...]] | None:
     """Group ``gh search prs`` output by ``owner/name``, or None if unreadable.
 
     None and an empty mapping mean different things: the first is a failed
-    search, the second a user with no open PRs anywhere.
+    search, the second a user with no open pull requests anywhere.
     """
     payload = _load(text)
     if not isinstance(payload, list):
@@ -976,7 +982,7 @@ def search_at_limit(text: str) -> bool:
     """Return True when a search came back with :data:`PR_SEARCH_LIMIT` results.
 
     That count is the whole signal: gh stops at the limit and says nothing
-    about the PRs that did not fit.
+    about the pull requests that did not fit.
     """
     payload = _load(text)
     if not isinstance(payload, list):
@@ -1023,9 +1029,9 @@ def as_dict(value: object) -> dict[str, object]:
 def _timestamp(value: object) -> float | None:
     """Convert an ISO-8601 field from gh into a unix time, or None.
 
-    A string carrying no UTC offset is rejected. Read as host-local it would
-    store an epoch whose zone nothing records, and the cache it lands in is
-    read back by a process that cannot tell the two readings apart.
+    A string with no UTC offset is rejected. Read as host-local it would
+    store an epoch whose zone nothing records, and the cache it is written to
+    is read back by a process that cannot tell the two readings apart.
     """
     if not isinstance(value, str):
         return None
@@ -1050,7 +1056,7 @@ def _named(url: str) -> _Patch:
 
 
 def _markers(*, behind_default: bool, behind_branch: bool) -> _Patch:
-    """Return a patch carrying both recomputed behind markers."""
+    """Return a patch that sets both recomputed behind markers."""
 
     def patch(state: RemoteState) -> RemoteState:
         return replace(
@@ -1066,7 +1072,7 @@ def _moved(*, behind_default: bool, branch: str | None) -> _Patch:
     """Return a patch for a checkout that moved since the read that answered for it.
 
     Every branch field goes with it: they were about the branch that was here
-    then, and the next network read is what fills the new one in.
+    then, and the next remote read is what fills the new one in.
     """
 
     def patch(state: RemoteState) -> RemoteState:
@@ -1076,7 +1082,7 @@ def _moved(*, behind_default: bool, branch: str | None) -> _Patch:
             branch=branch,
             branch_remote=None,
             branch_sha=None,
-            branch_known=False,
+            branch_answered=False,
             behind_branch=False,
             branch_merged_pr=None,
         )
@@ -1098,7 +1104,7 @@ def _trim(memo: dict[tuple[Path, str, str], bool]) -> None:
 
 
 class RemoteReader:
-    """Holds the last remote reading per repo, refreshed on a slow interval.
+    """Stores the last remote state per repo, read again every ``remote_interval``.
 
     :meth:`read` is the only method that touches the network.
     :meth:`refresh_local` re-derives both behind markers from the local refs
@@ -1139,7 +1145,7 @@ class RemoteReader:
         return self._read_at
 
     def cached(self, path: Path) -> RemoteState:
-        """Return the last reading for ``path``, or :data:`UNKNOWN`."""
+        """Return the last remote state for ``path``, or :data:`UNKNOWN`."""
         return self._states.get(path, UNKNOWN)
 
     def due(self, now: float) -> bool:
@@ -1175,8 +1181,8 @@ class RemoteReader:
             defaults=cached.defaults,
             tips=cached.branches,
             merged=cached.merged,
-            prs=cached.prs if cached.prs_known else None,
-            review=cached.review_prs if cached.review_prs_known else None,
+            prs=cached.prs if cached.prs_answered else None,
+            review=cached.review_prs if cached.review_prs_answered else None,
             prs_truncated=cached.prs_truncated,
             review_truncated=cached.review_prs_truncated,
             checkouts=checkouts,
@@ -1306,10 +1312,10 @@ class RemoteReader:
         review_truncated: bool,
         now: float,
     ) -> None:
-        """Hand this read to the cache, ignoring a write that could not land.
+        """Hand this read to the cache, ignoring a failed write.
 
-        Only the slugs just read are passed on, so an entry for a repo that
-        left the watch list does not sit in the file forever.
+        Only the slugs just read are passed on, so an entry for a repo removed
+        from the repo list is not kept in the file forever.
         """
         if self._save is None:
             return
@@ -1320,9 +1326,9 @@ class RemoteReader:
                 branches=tips,
                 merged=merged,
                 prs={} if prs is None else prs,
-                prs_known=prs is not None,
+                prs_answered=prs is not None,
                 review_prs={} if review is None else review,
-                review_prs_known=review is not None,
+                review_prs_answered=review is not None,
                 prs_truncated=prs_truncated,
                 review_prs_truncated=review_truncated,
             ),
@@ -1332,22 +1338,22 @@ class RemoteReader:
         """Recompute both behind markers against the local refs, making no network call.
 
         Called on every poll. A pull moves ``refs/heads/main`` without telling
-        GitHub anything, so the answer has to be re-derived on the fast clock
+        GitHub anything, so the answer has to be re-derived on every poll
         or the column keeps reporting a state the user has already fixed. A
         checkout onto another branch is caught here too.
         """
         patches = self._adopt_origins(repos)
-        known = self._covered(repos)
-        if known:
-            lines, listings = self._local_refs(known)
-            patches |= self._apply(known, lines, branches_at(known, listings))
+        answered = self._covered(repos)
+        if answered:
+            lines, listings = self._local_refs(answered)
+            patches |= self._apply(answered, lines, branches_at(answered, listings))
         self._fold(patches)
 
     def _adopt_origins(self, repos: Sequence[Repo]) -> dict[Path, _Patch]:
-        """Return the origin-URL patch for each repo no network read has covered.
+        """Return the origin-URL patch for each repo no remote read has covered.
 
         ``git remote get-url`` reads a local config file, so the dashboard can
-        name every origin on its first poll rather than after the first network
+        name every origin on its first poll rather than after the first remote
         read. A repo already asked about is skipped, which leaves the steady
         poll with nothing to run.
         """
@@ -1366,7 +1372,7 @@ class RemoteReader:
 
     def _apply(
         self,
-        known: Sequence[Repo],
+        answered: Sequence[Repo],
         lines: Mapping[Path, str],
         checkouts: Mapping[Path, str],
     ) -> dict[Path, _Patch]:
@@ -1377,7 +1383,7 @@ class RemoteReader:
         """
         heads = {family: parse_heads(text) for family, text in lines.items()}
         patches: dict[Path, _Patch] = {}
-        for repo in known:
+        for repo in answered:
             state = self._states.get(repo.path)
             if state is None:
                 continue
@@ -1394,10 +1400,10 @@ class RemoteReader:
     def _fold(self, patches: Mapping[Path, _Patch]) -> None:
         """Apply ``patches`` to the live states, one path at a time.
 
-        Each patch reads the current reading and writes it straight back, so a
-        network read that landed while the patch was being computed keeps its
+        Each patch reads the current remote state and writes it straight back, so a
+        remote read that finished while the patch was being computed keeps its
         sha, pull requests and checks rather than being overwritten by a state
-        derived before it. A patch landing while :meth:`_rebuild` swaps the
+        derived before it. A patch applied while :meth:`_rebuild` swaps the
         dict writes into the one it replaced and is dropped; the next poll
         recomputes it two seconds later.
 
@@ -1418,7 +1424,7 @@ class RemoteReader:
         """Return the patch recomputing ``state``'s behind markers, or None.
 
         A checkout that has moved since the read drops the branch answer
-        entirely, which :func:`_moved` carries.
+        entirely, through the patch :func:`_moved` returns.
         """
         behind_default = self._behind(
             repo,
@@ -1452,10 +1458,10 @@ class RemoteReader:
     ) -> RemoteState:
         """Assemble one repo's network facts. Both behind markers are left to later.
 
-        A repo off GitHub reports its PRs known and empty: no search could have
-        found one, so an unread marker would promise an answer that never comes.
-        A checkout of the default branch keeps no branch answer either, because
-        ``behind_default`` already carries that comparison.
+        A repo off GitHub reports its pull requests answered and empty: no search
+        could have found one, so an unread marker would promise an answer that
+        never comes. A checkout of the default branch keeps no branch answer
+        either, because ``behind_default`` already has that comparison.
         """
         if origin is None:
             return UNKNOWN
@@ -1474,11 +1480,11 @@ class RemoteReader:
             slug=slug,
             default_branch=default_branch,
             default_sha=sha,
-            default_known=answered,
+            default_answered=answered,
             prs=() if slug is None or prs is None else prs.get(slug, ()),
-            prs_known=slug is None or prs is not None,
+            prs_answered=slug is None or prs is not None,
             review_prs=() if slug is None or review is None else review.get(slug, ()),
-            review_prs_known=slug is None or review is not None,
+            review_prs_answered=slug is None or review is not None,
             prs_truncated=prs_truncated and slug is not None and prs is not None,
             review_prs_truncated=(
                 review_truncated and slug is not None and review is not None
@@ -1488,7 +1494,7 @@ class RemoteReader:
             branch_sha=(
                 None if remote_branch is None else tips.get(key, {}).get(remote_branch)
             ),
-            branch_known=remote_branch is not None,
+            branch_answered=remote_branch is not None,
             branch_merged_pr=(
                 None
                 if remote_branch is None
@@ -1503,12 +1509,12 @@ class RemoteReader:
         branch: str | None,
         sha: str | None,
     ) -> bool:
-        """Return True when the local default branch does not contain the remote tip.
+        """Return True when the local default branch does not contain the origin tip.
 
         A differing sha alone is not enough — a local ``main`` one commit ahead
         also differs, and still has the remote commit in its history. Asking
         ``merge-base --is-ancestor`` separates the two, and reads False for a
-        clone that fetched the commit without merging it, which a plain object
+        repo that fetched the commit without merging it, which a plain object
         lookup would not.
 
         The answer is memoized per family on both shas, so a repo nobody has
@@ -1538,10 +1544,10 @@ class RemoteReader:
     def _origins(self, repos: Sequence[Repo]) -> dict[Path, str]:
         """Read each family's origin URL, and hand it back per path.
 
-        Answered per family and handed back per path, because the caller holds
+        Answered per family and handed back per path, because the caller keeps
         one state per row. ``_origin_urls`` records which paths have been
         asked; ``setdefault`` writes it one atomic operation per path, and the
-        two threads that reach it derive the same URL.
+        two threads that call it derive the same URL.
         """
 
         def origin(repo: Repo) -> tuple[Path, str | None]:
@@ -1566,12 +1572,12 @@ class RemoteReader:
         """Ask the origins GitHub cannot answer about HEAD and the named branches.
 
         Keyed by URL rather than by path, which is the same key the GraphQL
-        answers use and never collides with an ``owner/name``. One call carries
+        answers use and never collides with an ``owner/name``. One call asks
         both questions, because a second would be a second ssh handshake.
 
         The batch is capped at :data:`PROBE_TIMEOUT`. An origin that has not
         answered by then is dropped and its repo reads unknown, rather than
-        holding every other origin for the full :data:`LS_REMOTE_TIMEOUT`.
+        blocking every other origin for the full :data:`LS_REMOTE_TIMEOUT`.
         """
         elsewhere = [
             repo
@@ -1611,7 +1617,7 @@ class RemoteReader:
 
         A family whose :func:`ref_mark` has not moved since the last call keeps
         the answer it gave then and runs neither batch. On the 2s poll that
-        leaves an idle watch list spawning no subprocesses at all.
+        leaves an idle repo list spawning no subprocesses at all.
         """
         families = leaders(repos)
         marks = {repo.family: ref_mark(repo.family) for repo in families}
@@ -1651,7 +1657,7 @@ class RemoteReader:
     def _read_family(self, repo: Repo) -> tuple[str, dict[str, str]]:
         """Read one family's branch tips and worktree listing in one pool task.
 
-        The tips are handed on as text because two callers want different
+        The tips are handed on as text because two callers need different
         fields out of them, and a second ``for-each-ref`` would be the same
         answer read twice.
         """
@@ -1685,8 +1691,8 @@ class RemoteReader:
     ) -> dict[str, list[str]]:
         """Group the branches to ask about by the remote that can answer for them.
 
-        Two worktrees of one repo sitting on one branch ask once, and a branch
-        checked out in two clones of the same repo asks once too.
+        Two worktrees of one repo with the same branch checked out ask once, and
+        a branch checked out in two clones of the same repo asks once too.
         """
         wanted: dict[str, set[str]] = {}
         for repo in repos:
@@ -1738,11 +1744,11 @@ class RemoteReader:
         tips: dict[str, dict[str, str]] = {}
         states: dict[str, dict[int, str]] = {}
         merged: dict[str, dict[str, MergedPR]] = {}
-        for found, branches, rollups, landed in self._map(lookup, chunks):
+        for found, branches, rollups, merged_prs in self._map(lookup, chunks):
             defaults.update(found)
             tips.update(branches)
             states.update(rollups)
-            merged.update(landed)
+            merged.update(merged_prs)
         return defaults, tips, states, merged
 
     def _prs(
@@ -1778,7 +1784,7 @@ class RemoteReader:
 
         Order is not preserved, unlike :meth:`_map`. The pool is shut down
         without waiting, so a straggler finishes into a thread nobody reads
-        rather than holding the caller past the deadline.
+        rather than blocking the caller past the deadline.
         """
         if not items:
             return []
@@ -1796,23 +1802,23 @@ class RemoteReader:
             pool.shutdown(wait=False, cancel_futures=True)
 
     def forget_absent(self, repos: Iterable[Repo]) -> None:
-        """Drop readings, origins and memoized ancestry for repos off the watch list.
+        """Drop remote states, origins and ancestry for repos not in the repo list.
 
         Each dict is captured once and popped from that reference. A rebuild
         that swaps ``_states`` mid-call leaves these deletes on the dict it
         replaced, rather than raising or dropping a repo the rebuild just
         answered for.
         """
-        watched = list(repos)
-        live = {repo.path for repo in watched}
-        families = {repo.family for repo in watched}
+        listed = list(repos)
+        listed_paths = {repo.path for repo in listed}
+        families = {repo.family for repo in listed}
         states = self._states
         for path in list(states):
-            if path not in live:
+            if path not in listed_paths:
                 states.pop(path, None)
         origins = self._origin_urls
         for path in list(origins):
-            if path not in live:
+            if path not in listed_paths:
                 origins.pop(path, None)
         ancestry = self._ancestry
         for key in list(ancestry):

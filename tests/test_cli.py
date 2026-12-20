@@ -113,7 +113,7 @@ def test_ls_prints_a_row_per_repo(
     lines = capsys.readouterr().out.splitlines()
 
     assert lines[0].split() == [
-        "NAME",
+        "REPO",
         "BRANCH",
         "HEAD",
         "STATE",
@@ -344,7 +344,7 @@ def test_remote_flag_adds_the_two_columns(
     assert [args[0] for args in gh.calls] == ["search", "search", "api"]
 
 
-def test_the_remote_column_names_a_branch_behind_its_origin_copy(
+def test_the_remote_column_names_a_branch_behind_its_origin_tip(
     git_repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -381,14 +381,14 @@ def test_the_remote_column_reports_the_pr_that_merged_this_branch(
 def test_a_disabled_remote_config_makes_no_call(git_repo: Path) -> None:
     gh = _RecordingGh({})
     board = _board(git_repo.parent)
-    board._remote = RemoteReader(gh=gh)  # noqa: SLF001 — no public seam for this
+    board._remote = RemoteReader(gh=gh)  # noqa: SLF001 — _board() passes no RemoteReader to Board
     board.rescan()
 
     assert board.read_remote(force=True) is False
     assert gh.calls == []
 
 
-def test_json_always_carries_the_remote_object(
+def test_json_always_has_the_remote_object(
     git_repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -401,18 +401,18 @@ def test_json_always_carries_the_remote_object(
         "slug": None,
         "default_branch": None,
         "default_sha": None,
-        "default_known": False,
+        "default_answered": False,
         "behind_default": False,
-        "branch_remote": None,
+        "origin_branch": None,
         "branch_sha": None,
-        "branch_known": False,
+        "branch_answered": False,
         "behind_branch": False,
         "branch_merged_pr": None,
         "prs_row": str(git_repo),
-        "prs_known": False,
+        "prs_answered": False,
         "prs": [],
         "prs_truncated": False,
-        "review_prs_known": False,
+        "review_prs_answered": False,
         "review_prs": [],
         "review_prs_truncated": False,
     }
@@ -484,12 +484,12 @@ def test_a_pull_clears_behind_from_the_cache_alone(
     git_repo: Path,
     tmp_path: Path,
 ) -> None:
-    """The cache stores the remote tip, never the derived behind marker."""
+    """The cache stores the origin tip, never the derived behind marker."""
     git(git_repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
     cache = tmp_path / "remote.json"
     ahead_sha = git(git_repo, "rev-parse", "HEAD").strip()
 
-    # A read taken while local main sat one commit back.
+    # A read taken while local main was one commit back.
     (git_repo / "tracked.txt").write_text("two\n", encoding="utf-8")
     git(git_repo, "commit", "-qam", "Move main forward")
     moved = git(git_repo, "rev-parse", "HEAD").strip()
@@ -498,7 +498,7 @@ def test_a_pull_clears_behind_from_the_cache_alone(
     board.read_remote()
     assert board.refresh(now=NOW)[0].remote.behind_default is False
 
-    # A cache written when the remote was ahead of this clone.
+    # A cache written when origin was ahead of this repo.
     git(git_repo, "reset", "-q", "--hard", ahead_sha)
     cold = _remote_board(git_repo.parent, _RecordingGh({}), cache=cache)
 
@@ -550,7 +550,9 @@ def _dirty_row(
     return Row(state=state, moved_at=NOW)
 
 
-def test_the_state_column_names_the_halted_operation_and_the_conflicts() -> None:
+def test_the_state_column_names_the_operation_in_progress_and_the_unmerged_paths() -> (
+    None
+):
     row = _dirty_row(operation="rebase", unmerged=2, unstaged=1)
 
     assert state_text(row) == "rebase U2 M1"
@@ -561,7 +563,7 @@ def test_the_state_column_shows_a_stash_on_a_clean_tree() -> None:
     assert state_text(_dirty_row()) == "clean"
 
 
-def test_json_carries_the_conflict_operation_and_stash_fields(
+def test_json_has_the_conflict_operation_and_stash_fields(
     git_repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -573,7 +575,7 @@ def test_json_carries_the_conflict_operation_and_stash_fields(
     assert row["stashed"] == 0
 
 
-def test_the_pr_column_separates_own_prs_from_the_review_queue(
+def test_the_pr_column_separates_own_prs_from_the_review_requested_prs(
     git_repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -769,7 +771,7 @@ def test_json_emits_a_family_pr_arrays_once(
     assert follower["prs_row"] == str(git_repo)
     assert follower["prs"] is None
     assert follower["review_prs"] is None
-    assert follower["prs_known"] is True
+    assert follower["prs_answered"] is True
 
 
 def _at_limit_row() -> Row:
@@ -792,7 +794,7 @@ def _at_limit_row() -> Row:
         polled_at=NOW,
         branch="main",
     )
-    remote = RemoteState(prs=prs, prs_known=True, prs_truncated=True)
+    remote = RemoteState(prs=prs, prs_answered=True, prs_truncated=True)
     return Row(state=state, moved_at=NOW, remote=remote)
 
 

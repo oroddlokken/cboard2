@@ -1,8 +1,8 @@
 """Read and write the remote cache file, so a restart and a repeat CLI call are free.
 
-The shape it carries is :class:`cboard2.remote.Cached`.
+The file stores a :class:`cboard2.remote.Cached`.
 
-Only what the network told us is stored, keyed by ``owner/name`` on GitHub and
+Only what the remote read returned is stored, keyed by ``owner/name`` on GitHub and
 by the origin URL elsewhere: the default branch and its tip, the tip of each
 branch the read asked about by name, the merged pull request that came off each
 of those branches, and the pull requests the user authored or was asked to
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 _ENV_CACHE_PATH = "CBOARD2_CACHE"
 """Env var pointing at an alternate cache file, for tests and power users."""
 
-VERSION = 5
+VERSION = 6  # 6: the PR flag keys were renamed to prs_answered and review_prs_answered.
 """Schema version. A file written by another version is read as a cold cache.
 
 Bumped whenever a stored field is added or changes meaning, so a file from an
@@ -44,8 +44,9 @@ older cboard2 is discarded rather than half-read.
 def cache_path() -> Path:
     """Return the cache file path.
 
-    ``CBOARD2_CACHE`` wins, then ``XDG_CACHE_HOME``, then ``~/.cache`` — the
-    same order :func:`cboard2.config.config_path` uses for its own file.
+    ``CBOARD2_CACHE`` is preferred over ``XDG_CACHE_HOME``, which is preferred
+    over ``~/.cache`` — the same order :func:`cboard2.config.config_path` uses
+    for its own file.
     """
     override = os.environ.get(_ENV_CACHE_PATH)
     if override:
@@ -59,7 +60,7 @@ def load(path: Path) -> Cached | None:
     """Read the cache, or return None when there is nothing usable to read.
 
     A missing, empty, truncated, mistyped or wrong-version file all read as
-    None. Nothing here raises: a bad cache costs a network read, not a
+    None. Nothing here raises: a bad cache costs a remote read, not a
     traceback out of a poll.
     """
     try:
@@ -100,18 +101,18 @@ def load(path: Path) -> Cached | None:
         awaiting = _requests(fields.get("review_prs"))
         if awaiting:
             review[key] = awaiting
-        landed = _merged(fields.get("merged"))
-        if landed:
-            merged[key] = landed
+        merged_prs = _merged(fields.get("merged"))
+        if merged_prs:
+            merged[key] = merged_prs
 
     return Cached(
         read_at=float(read_at),
         defaults=defaults,
         branches=branches,
         prs=prs,
-        prs_known=body.get("prs_known") is True,
+        prs_answered=body.get("prs_answered") is True,
         review_prs=review,
-        review_prs_known=body.get("review_prs_known") is True,
+        review_prs_answered=body.get("review_prs_answered") is True,
         prs_truncated=body.get("prs_truncated") is True,
         review_prs_truncated=body.get("review_prs_truncated") is True,
         merged=merged,
@@ -119,19 +120,19 @@ def load(path: Path) -> Cached | None:
 
 
 def save(path: Path, cached: Cached) -> bool:
-    """Write the cache and report whether it landed.
+    """Write the cache and report whether it was written.
 
     The write goes to a temp file in the same directory and is moved into
-    place, so a dashboard reading the file never sees a half-written one. An
+    place, so a dashboard reading the file never reads a half-written one. An
     unwritable directory returns False rather than raising: the process still
-    has the reading in memory, and losing the cache is not worth failing a
+    has the remote state in memory, and losing the cache is not worth failing a
     poll over.
     """
     body = {
         "version": VERSION,
         "read_at": cached.read_at,
-        "prs_known": cached.prs_known,
-        "review_prs_known": cached.review_prs_known,
+        "prs_answered": cached.prs_answered,
+        "review_prs_answered": cached.review_prs_answered,
         "prs_truncated": cached.prs_truncated,
         "review_prs_truncated": cached.review_prs_truncated,
         "repos": {
@@ -184,7 +185,7 @@ def _entry(cached: Cached, key: str) -> dict[str, object]:
 
 
 def _stored(pr: PullRequest) -> dict[str, object]:
-    """Return one pull request as the fields the file carries."""
+    """Return one pull request as the fields stored in the file."""
     return {
         "number": pr.number,
         "title": pr.title,
@@ -196,7 +197,7 @@ def _stored(pr: PullRequest) -> dict[str, object]:
 
 
 def _stored_merged(pr: MergedPR) -> dict[str, object]:
-    """Return one merged pull request as the fields the file carries."""
+    """Return one merged pull request as the fields stored in the file."""
     return {
         "number": pr.number,
         "title": pr.title,
@@ -206,7 +207,10 @@ def _stored_merged(pr: MergedPR) -> dict[str, object]:
 
 
 def _merged(value: object) -> dict[str, MergedPR]:
-    """Read one remote's stored merged PRs, skipping any entry missing a number."""
+    """Read one remote's stored merged pull requests.
+
+    An entry missing a number is skipped.
+    """
     found: dict[str, MergedPR] = {}
     for branch, entry in as_dict(value).items():
         fields = as_dict(entry)
@@ -235,7 +239,7 @@ def _tips(value: object) -> dict[str, str]:
 
 
 def _requests(value: object) -> tuple[PullRequest, ...]:
-    """Read one remote's stored PRs, skipping any entry missing a number."""
+    """Read one remote's stored pull requests, skipping any entry missing a number."""
     if not isinstance(value, list):
         return ()
     found: list[PullRequest] = []

@@ -25,7 +25,10 @@ if TYPE_CHECKING:
 
 START = 1_800_000_000.0
 TTL = 30.0
-"""The window a board gives the stored list, matching board.RESCAN_INTERVAL."""
+"""The rescan interval a board gives the stored repo list.
+
+It matches board.RESCAN_INTERVAL.
+"""
 
 
 def _config(
@@ -238,7 +241,7 @@ def test_a_dormant_entry_reaches_a_deeply_nested_repo(
     assert (found.path, found.dormant) == (deep, True)
 
 
-def test_the_stored_list_round_trips(
+def test_the_stored_repo_list_round_trips(
     tree: Path, git_repo: Path, worktree: Path
 ) -> None:
     config = _config(tree)
@@ -250,7 +253,7 @@ def test_the_stored_list_round_trips(
     assert [repo.path for repo in walked] == [git_repo, worktree]
 
 
-def test_the_stored_list_expires(tree: Path, make_repo: RepoFactory) -> None:
+def test_the_stored_repo_list_expires(tree: Path, make_repo: RepoFactory) -> None:
     make_repo("alpha")
     config = _config(tree)
     target = tree / "store" / "repos.json"
@@ -259,11 +262,15 @@ def test_the_stored_list_expires(tree: Path, make_repo: RepoFactory) -> None:
     assert load_repos(target, config, START + TTL, TTL) is None
 
 
-def test_a_stored_list_stamped_ahead_of_now_is_refused(
+def test_a_stored_repo_list_stamped_ahead_of_now_is_refused(
     tree: Path,
     make_repo: RepoFactory,
 ) -> None:
-    """A clock that went backwards must not pin the list until it catches up."""
+    """A clock that went backwards must not keep a stored list fresh.
+
+    Without the check, the list would stay fresh until the clock passes its
+    timestamp.
+    """
     make_repo("alpha")
     config = _config(tree)
     target = tree / "store" / "repos.json"
@@ -272,7 +279,7 @@ def test_a_stored_list_stamped_ahead_of_now_is_refused(
     assert load_repos(target, config, START - 1, TTL) is None
 
 
-def test_a_different_watch_list_ignores_the_stored_list(
+def test_a_different_config_ignores_the_stored_repo_list(
     tree: Path,
     make_repo: RepoFactory,
 ) -> None:
@@ -297,18 +304,18 @@ def test_a_different_watch_list_ignores_the_stored_list(
     ],
     ids=["empty", "truncated", "not-an-object", "wrong-version", "no-timestamp"],
 )
-def test_an_unusable_stored_list_reads_as_cold(tree: Path, written: str) -> None:
+def test_an_unusable_stored_repo_list_reads_as_cold(tree: Path, written: str) -> None:
     target = tree / "repos.json"
     target.write_text(written, encoding="utf-8")
 
     assert load_repos(target, _config(tree), START, TTL) is None
 
 
-def test_a_missing_stored_list_reads_as_cold(tree: Path) -> None:
+def test_a_missing_stored_repo_list_reads_as_cold(tree: Path) -> None:
     assert load_repos(tree / "absent.json", _config(tree), START, TTL) is None
 
 
-def test_one_unusable_entry_discards_the_whole_stored_list(tree: Path) -> None:
+def test_one_unusable_entry_discards_the_whole_stored_repo_list(tree: Path) -> None:
     config = _config(tree)
     target = tree / "store" / "repos.json"
     save_repos(target, config, [Repo(path=tree / "a", name="a", dormant=False)], START)
@@ -326,7 +333,7 @@ def test_an_unwritable_directory_reports_the_write_failed(tree: Path) -> None:
     assert save_repos(blocked / "repos.json", _config(tree), [], START) is False
 
 
-def test_the_stored_list_path_follows_the_env(
+def test_the_stored_repo_list_path_follows_the_env(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2,7 +2,7 @@
 
 For tmux statuslines, watch-loops and shell guards. ``prune``, ``add`` and
 ``forget`` from changeboard have no counterpart here: there is no store to
-prune, discovery replaces registration, and the ``dormant`` config key replaces
+prune, the walk replaces registration, and the ``dormant`` config key replaces
 unregistration.
 """
 
@@ -39,11 +39,12 @@ _BUSY_DEFAULT = 30.0
 """Seconds ``busy`` looks back over when no window is given."""
 
 _TRUNCATED_NOTE = (
-    f"PR search hit its {PR_SEARCH_LIMIT}-result limit; some PRs are missing."
+    f"Pull request search hit its {PR_SEARCH_LIMIT}-result limit; "
+    "some pull requests are missing."
 )
 """Printed under the table when a search dropped results."""
 
-_HEADERS = ("NAME", "BRANCH", "HEAD", "STATE", "AHEAD/BEHIND", "ACTIVE")
+_HEADERS = ("REPO", "BRANCH", "HEAD", "STATE", "AHEAD/BEHIND", "ACTIVE")
 _REMOTE_HEADERS = ("REMOTE", "PR")
 """Columns ``--remote`` adds, between AHEAD/BEHIND and ACTIVE."""
 
@@ -121,15 +122,17 @@ def build_parser() -> argparse.ArgumentParser:
             "--remote",
             action="store_true",
             help=(
-                "also read whether a branch has been pulled and which PRs are "
-                "open, served from the cache when it is younger than "
-                "remote_interval; without it nothing is read"
+                "also read whether a branch is behind its branch on origin and "
+                "which pull requests are open, served from the cache when it is "
+                "younger than remote_interval; without it no remote state is read"
             ),
         )
         child.add_argument(
             "--refresh",
             action="store_true",
-            help="ask the origins now, ignoring the cache; implies --remote",
+            help=(
+                "query GitHub and the origins now, ignoring the cache; implies --remote"
+            ),
         )
         if name == "json":
             child.add_argument(
@@ -165,15 +168,15 @@ def cmd_json(
     """Print the rows as JSON, one object per repo.
 
     The ``remote`` object is always present. Without ``--remote`` its
-    ``default_known`` and ``prs_known`` read false, so a consumer parses one
-    shape either way and can tell unknown from current.
+    ``default_answered`` and ``prs_answered`` read false, so a consumer parses
+    one shape either way and can tell unknown from current.
 
     ``limit`` keeps the first N rows, which are the most recently active ones.
 
     A family emits its PR arrays once: ``remote.prs_row`` names the path of the
-    row carrying them, and ``remote.prs`` and ``remote.review_prs`` read null on
-    every other row of that family. A repo with no worktrees names itself there
-    and carries its own arrays.
+    row that contains them, and ``remote.prs`` and ``remote.review_prs`` read
+    null on every other row of that family. A repo with no worktrees names itself
+    there and contains its own arrays.
     """
     moment = time.time() if now is None else now
     rows = _select(board, since, moment)
@@ -186,15 +189,15 @@ def cmd_json(
 def _payload(rows: Sequence[Row]) -> list[dict[str, object]]:
     """Return the rows JSON-ready, with each family's PR arrays on one row.
 
-    The holder is the first row of the family to survive the window and the
-    limit, so a cut never leaves a row pointing at an absent one: the rows
-    arrive grouped by family and a cut keeps a prefix.
+    The ``prs_row`` is the first row of the family that is kept by the window
+    and the limit, so a cut never leaves a row pointing at an absent one: the
+    rows arrive grouped by family and a cut keeps a prefix.
     """
-    holders: dict[Path, str] = {}
+    prs_rows: dict[Path, str] = {}
     payload: list[dict[str, object]] = []
     for row in rows:
-        holder = holders.setdefault(row.state.family, str(row.state.path))
-        payload.append(as_dict(row, prs_row=holder))
+        prs_row = prs_rows.setdefault(row.state.family, str(row.state.path))
+        payload.append(as_dict(row, prs_row=prs_row))
     return payload
 
 
@@ -208,8 +211,9 @@ def cmd_busy(
     """Exit 0 when any repo is busy, 1 otherwise.
 
     Local activity inside the window always counts. ``remote`` adds the repos
-    the last remote read left behind their origin or holding a pull request,
-    which a prompt asks about precisely because they show no local activity.
+    the last remote read found behind their origin or with a pull request open
+    or review-requested, which a shell prompt checks precisely because they show
+    no local activity.
     """
     moment = time.time() if now is None else now
     rows = board.refresh(now=moment)
@@ -221,7 +225,11 @@ def cmd_busy(
 
 
 def waiting(row: Row) -> bool:
-    """Return True when the origin holds something this repo has not dealt with."""
+    """Return True when the repo is behind its origin or has pull requests.
+
+    Either branch behind its origin counts, and so does an open or a
+    review-requested pull request.
+    """
     remote = row.remote
     return bool(
         remote.behind_default
@@ -234,7 +242,7 @@ def waiting(row: Row) -> bool:
 def as_dict(row: Row, *, prs_row: str | None = None) -> dict[str, object]:
     """Return one row as JSON-ready fields.
 
-    ``prs_row`` is the path of the row carrying this family's PR arrays, and
+    ``prs_row`` is the path of the row that contains this family's PR arrays, and
     defaults to this row's own path.
     """
     state = row.state
@@ -270,35 +278,37 @@ def _remote_dict(row: Row, prs_row: str) -> dict[str, object]:
     """Return the remote fields for one row, JSON-ready.
 
     The PR arrays read null unless ``prs_row`` is this row's path: the worktrees
-    of a repo share one reading, and repeating it per row multiplied the payload
+    of a repo share one remote state, and repeating it per row multiplied the payload
     by the size of the family.
     """
     remote = row.remote
-    holder = prs_row == str(row.state.path)
+    is_prs_row = prs_row == str(row.state.path)
     return {
         "origin": remote.origin,
         "slug": remote.slug,
         "default_branch": remote.default_branch,
         "default_sha": remote.default_sha,
-        "default_known": remote.default_known,
+        "default_answered": remote.default_answered,
         "behind_default": remote.behind_default,
-        "branch_remote": remote.branch_remote,
+        "origin_branch": remote.branch_remote,
         "branch_sha": remote.branch_sha,
-        "branch_known": remote.branch_known,
+        "branch_answered": remote.branch_answered,
         "behind_branch": remote.behind_branch,
         "branch_merged_pr": _merged_dict(remote.branch_merged_pr),
         "prs_row": prs_row,
-        "prs_known": remote.prs_known,
-        "prs": [_pr_dict(pr) for pr in remote.prs] if holder else None,
+        "prs_answered": remote.prs_answered,
+        "prs": [_pr_dict(pr) for pr in remote.prs] if is_prs_row else None,
         "prs_truncated": _flag(remote, "prs_truncated"),
-        "review_prs_known": remote.review_prs_known,
-        "review_prs": [_pr_dict(pr) for pr in remote.review_prs] if holder else None,
+        "review_prs_answered": remote.review_prs_answered,
+        "review_prs": [_pr_dict(pr) for pr in remote.review_prs]
+        if is_prs_row
+        else None,
         "review_prs_truncated": _flag(remote, "review_prs_truncated"),
     }
 
 
 def truncated(row: Row) -> bool:
-    """Return True when either PR search dropped results at its limit."""
+    """Return True when either pull request search dropped results at its limit."""
     return _flag(row.remote, "prs_truncated") or _flag(
         row.remote,
         "review_prs_truncated",
@@ -306,7 +316,7 @@ def truncated(row: Row) -> bool:
 
 
 def _flag(remote: RemoteState, name: str) -> bool:
-    """Read a truncation flag, false on a reading that carries none.
+    """Read a truncation flag, false on a remote state that has none.
 
     Read through :func:`getattr` because a cache written before ``remote.py``
     tracked the search limit has neither attribute.
@@ -315,7 +325,7 @@ def _flag(remote: RemoteState, name: str) -> bool:
 
 
 def _merged_dict(pr: MergedPR | None) -> dict[str, object] | None:
-    """Return the merged PR of the checked-out branch, or None when there is none."""
+    """Return the merged pull request of the checked-out branch, or None."""
     if pr is None:
         return None
     return {
@@ -345,8 +355,8 @@ def format_table(rows: Sequence[Row], now: float, *, remote: bool = False) -> st
     because a bare ``ls`` makes no network call and would print a column of
     question marks.
 
-    A PR search that hit its limit adds a note under the table: the limit is on
-    the search, not on one repo, so no column can carry it.
+    A pull request search that hit its limit adds a note under the table: the
+    limit is on the search, not on one repo, so no column can show it.
     """
     headers = _HEADERS[:-1] + _REMOTE_HEADERS + _HEADERS[-1:] if remote else _HEADERS
     table = [headers, *(_cells(row, now, remote=remote) for row in rows)]
@@ -376,7 +386,7 @@ def _cells(row: Row, now: float, *, remote: bool) -> tuple[str, ...]:
 
 
 def _select(board: Board, since: float | None, now: float) -> list[Row]:
-    """Refresh and return the rows inside the window, newest first."""
+    """Poll and return the rows inside the window, newest first."""
     rows = board.refresh(now=now)
     if since is None:
         return rows

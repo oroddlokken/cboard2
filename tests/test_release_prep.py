@@ -28,7 +28,7 @@ def _make_gh_stub(bin_dir: Path) -> None:
     """Put a ``gh`` on PATH that reports no PR and creates a fake one.
 
     release-prep calls gh for PR discovery and creation; neither is under test
-    here, and a real gh would try to reach GitHub.
+    here, and a real gh would try to query GitHub.
     """
     bin_dir.mkdir(parents=True, exist_ok=True)
     stub = bin_dir / "gh"
@@ -47,7 +47,7 @@ def _make_gh_stub(bin_dir: Path) -> None:
 def _make_watch_gh_stub(bin_dir: Path, counter: Path) -> None:
     """Put a ``gh`` on PATH whose check rollup fills only on the second poll.
 
-    The counter file carries across invocations, which is how one stub reports
+    The counter file is kept between invocations, which is how one stub reports
     an empty rollup once and a registered check after that.
     """
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -104,7 +104,7 @@ def _run_script(
 
 @pytest.fixture
 def remote_and_clone(tmp_path: Path) -> tuple[Path, Path]:
-    """Return a bare remote plus a clone on ``main`` holding a CHANGELOG."""
+    """Return a bare remote plus a clone on ``main`` with a committed CHANGELOG."""
     remote = tmp_path / "remote.git"
     git(tmp_path, "init", "--bare", "-b", "main", "-q", str(remote))
 
@@ -121,7 +121,7 @@ def remote_and_clone(tmp_path: Path) -> tuple[Path, Path]:
 
 @pytest.fixture
 def gh_stub(tmp_path: Path) -> Path:
-    """Return a bin directory holding the ``gh`` stub."""
+    """Return a bin directory that contains the ``gh`` stub."""
     bin_dir = tmp_path / "bin"
     _make_gh_stub(bin_dir)
     return bin_dir
@@ -142,7 +142,7 @@ class TestRemoteOnlyBranch:
         """
         remote, repo = remote_and_clone
 
-        # Previous RC, cut elsewhere: branch and tag exist only on the remote.
+        # Previous RC, created elsewhere: branch and tag exist only on the remote.
         git(repo, "checkout", "-q", "-b", "release/v9.9.9")
         (repo / "CHANGELOG.md").write_text(
             CHANGELOG.replace(
@@ -158,7 +158,7 @@ class TestRemoteOnlyBranch:
         git(repo, "branch", "-qD", "release/v9.9.9")
         git(repo, "tag", "-d", "v9.9.9-rc.1")
 
-        # A fix lands on main after that RC, which is why another is cut.
+        # A fix is committed on main after that RC, which is why another is created.
         (repo / "fix.txt").write_text("fix\n", encoding="utf-8")
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "Fix something")
@@ -170,8 +170,8 @@ class TestRemoteOnlyBranch:
 
         remote_tip = git(remote, "rev-parse", "release/v9.9.9").strip()
         assert git(repo, "rev-parse", "release/v9.9.9").strip() == remote_tip
-        # The branch carries the fix, so it was re-cut from main rather than
-        # left at the previous RC.
+        # The branch contains the fix, so it was created again from main rather
+        # than left at the previous RC.
         assert "fix.txt" in git(repo, "ls-tree", "--name-only", remote_tip)
         assert git(remote, "rev-parse", "v9.9.9-rc.2^{}").strip() == remote_tip
 
@@ -200,7 +200,7 @@ class TestRejectedBranchPush:
         """``push --tags`` would send the RC tag even when the branch failed."""
         remote, repo = remote_and_clone
 
-        # The remote branch holds a commit this clone's branch does not, so
+        # The remote branch contains a commit this clone's branch does not, so
         # the non-fast-forward push is rejected.
         git(repo, "checkout", "-q", "-b", "release/v9.9.8")
         (repo / "theirs.txt").write_text("theirs\n", encoding="utf-8")
@@ -249,7 +249,7 @@ class TestWatchPhase:
         """An empty rollup means the check has not registered, not that it failed.
 
         gh exits non-zero for both, which ended the first real release run
-        after every push had already landed.
+        after every push had already completed.
         """
         _remote, repo = remote_and_clone
         counter = tmp_path / "rollup-calls"

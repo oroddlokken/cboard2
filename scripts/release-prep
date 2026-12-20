@@ -25,7 +25,7 @@ Arguments:
   <version>       Version to release (e.g. 0.9.3 or v0.9.3)
 
 Options:
-  -W, --no-watch      Skip watching CI/release actions after prep
+  -W, --no-watch      Skip watching the PR checks and the publish workflow run after prep
   --skip-checks       Skip local lint-all and test-all
   -h, --help          Show this help
 EOF
@@ -56,15 +56,15 @@ BRANCH="release/v${VERSION}"
 TAG_PREFIX="v${VERSION}-rc"
 
 # Bail out if v${VERSION} has already been released. Without this guard,
-# re-running with a shipped version cuts a stray RC tag against already-
-# released code and can re-trigger the publish workflow.
+# re-running with a shipped version creates a stray RC tag against
+# already-released code and can re-trigger the publish workflow.
 git fetch --tags --quiet 2>/dev/null || true
 if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
     die "v${VERSION} is already released — pick a new version."
 fi
 
-# The branch work happens in this clone, so an uncommitted edit would ride
-# into the release commit or block the checkout. A detached HEAD is recorded
+# The branch work happens in this clone, so an uncommitted edit would be
+# included in the release commit or block the checkout. A detached HEAD is recorded
 # as its sha, which restores the same commit.
 [[ -z "$(git status --porcelain)" ]] || die "Working tree is dirty — commit or stash first."
 ORIGINAL_REF=$(git symbolic-ref --quiet --short HEAD || git rev-parse HEAD)
@@ -104,9 +104,10 @@ REUSING_BRANCH=true
 if git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
     git checkout --quiet "${BRANCH}"
 elif git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null 2>&1; then
-    # The branch is on origin but not in this clone — a previous RC cut
-    # elsewhere, or a local branch since deleted. Branching off main instead
-    # would fork a sibling of the real tip that no push can fast-forward.
+    # The branch is on origin but not in this repo — a previous RC created
+    # elsewhere, or a local branch since deleted. A branch created from main
+    # instead would diverge from the branch on origin, and git would reject its
+    # push as a non-fast-forward.
     info "Fetching existing ${BRANCH} from origin"
     git fetch --quiet origin "${BRANCH}:${BRANCH}"
     git checkout --quiet "${BRANCH}"
@@ -117,11 +118,11 @@ fi
 
 if [[ "$REUSING_BRANCH" == true ]]; then
     # If main has new commits the release branch doesn't include, hard-reset
-    # the branch to main so any fixes that landed since the previous RC are
-    # picked up. The changelog stamp gets re-created below.
+    # the branch to main so any fixes merged into main since the previous RC
+    # are included. The changelog stamp gets re-created below.
     NEW_ON_MAIN=$(git rev-list --count "HEAD..main")
     if [[ "$NEW_ON_MAIN" -gt 0 ]]; then
-        info "Syncing ${BRANCH} to main (${NEW_ON_MAIN} new commit(s) since previous RC)"
+        info "Resetting ${BRANCH} to main (${NEW_ON_MAIN} new commit(s) since previous RC)"
         git reset --hard --quiet main
         NEEDS_FORCE_PUSH=true
     fi
@@ -143,14 +144,15 @@ if [[ -n "$EXISTING_TAG" ]]; then
     RC_TAG="$EXISTING_TAG"
 else
     # Tag, then push the branch and the tag as separate commands. Sending
-    # both with `push --tags` publishes the tag even when the branch ref is
-    # rejected, which strands an RC tag on a commit no branch reaches.
+    # both with `push --tags` pushes the tag even when the branch update is
+    # rejected, which leaves an RC tag on a commit that is not reachable from
+    # any branch.
     git tag -a "${RC_TAG}" -m "Release candidate ${RC_TAG}"
     PUSH_ARGS=(-u origin "${BRANCH}")
     [[ "$NEEDS_FORCE_PUSH" == true ]] && PUSH_ARGS=(--force-with-lease "${PUSH_ARGS[@]}")
     if ! git push "${PUSH_ARGS[@]}"; then
         git tag -d "${RC_TAG}" >/dev/null
-        die "Push of ${BRANCH} was rejected. Dropped the local ${RC_TAG} so a rerun cuts it again; nothing was published."
+        die "Push of ${BRANCH} was rejected. Deleted the local tag ${RC_TAG} so a rerun creates it again; nothing was published."
     fi
     git push origin "${RC_TAG}"
     ok "RC tag ${RC_TAG} pushed"
@@ -237,7 +239,7 @@ fi
 [[ "$WATCH" == false ]] && exit 0
 
 echo ""
-info "Watch mode — monitoring CI and release actions…"
+info "Watch mode — watching the PR checks and the publish workflow run…"
 
 info "Waiting for PR checks…"
 # gh exits non-zero for an empty rollup and for a failed check alike, and a

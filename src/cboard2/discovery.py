@@ -1,17 +1,18 @@
 """Find the repos cboard2 watches by walking the configured roots.
 
-There is no hook and no registration step: a clone appears on the dashboard
+There is no hook and no registration step: a repo appears on the dashboard
 because it is on disk under a root. Walking ``~`` to depth 4 finds 109 repos in
 0.3s on the author's machine, so the walk is the source of truth and the cache
 below is only a way to skip repeating it.
 
-:func:`save_repos` and :func:`load_repos` carry the last walk's result between
-processes. A one-shot ``cboard ls`` runs once per shell prompt and would
-otherwise pay the walk every time. The stored list is keyed by the watch list
-that produced it and expires, so a clone or a deletion is still picked up.
+:func:`save_repos` writes the last walk's result to a file and
+:func:`load_repos` reads it back, so another process can reuse it. A one-shot
+``cboard ls`` runs once per shell prompt and would otherwise run the walk every
+time. The stored repo list is keyed by the config that produced it and
+expires, so a newly cloned or deleted repo is still found.
 
 A linked worktree gets its own row: it has its own HEAD, branch and dirty tree.
-It carries the git directory of the repo it belongs to, so the row can name
+It has the git directory of the repo it belongs to, so the row can name
 that repo and callers can ask about shared refs once per repo instead of once
 per worktree.
 """
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     from cboard2.config import Config
 
 _ENV_REPO_CACHE = "CBOARD2_REPO_CACHE"
-"""Env var pointing at an alternate repo-list cache file, for tests."""
+"""Env var pointing at an alternate stored repo list, for tests."""
 
 CACHE_VERSION = 1
 """Schema version. A file written by another version is read as a cold cache."""
@@ -39,7 +40,7 @@ CACHE_VERSION = 1
 
 @dataclass(frozen=True, slots=True)
 class Repo:
-    """A repo found on disk, and whether it is polled on the slow clock."""
+    """A repo found on disk, and whether it is polled once per dormant interval."""
 
     path: Path
     name: str
@@ -47,16 +48,16 @@ class Repo:
     main_git_dir: Path | None = None
     """The main repo's git directory when this is a linked worktree.
 
-    None for a clone and for a submodule, whose ``.git`` file points into
-    ``modules`` rather than ``worktrees``.
+    None for a repo that is not a linked worktree, and for a submodule, whose
+    ``.git`` file points into ``modules`` rather than ``worktrees``.
     """
 
     @property
     def family(self) -> Path:
         """The git directory shared with this repo's linked worktrees.
 
-        The origin URL and the branch tips live there, so a caller reading
-        either groups on this and asks once per repo.
+        The origin URL and the branch tips are in that directory, so a caller
+        reading either groups on this and asks once per repo.
         """
         return self.main_git_dir or self.path / ".git"
 
@@ -84,7 +85,7 @@ def discover(config: Config) -> list[Repo]:
 
 
 def is_dormant(path: Path, dormant: Collection[Path]) -> bool:
-    """Return True when ``path`` is listed dormant or sits under a listed path.
+    """Return True when ``path`` is listed dormant or is under a listed path.
 
     Looks up ``path`` and its ancestors rather than testing every listed path,
     so the cost follows the depth of the repo and not the length of the list.
@@ -98,10 +99,10 @@ def is_dormant(path: Path, dormant: Collection[Path]) -> bool:
 def git_dir(root: Path) -> Path:
     """Return the repo's git directory, following a ``.git`` file if there is one.
 
-    A submodule's and a worktree's ``.git`` is a file holding ``gitdir: <path>``,
-    so their refs and reflog live outside the working tree. Read here rather
-    than through ``git rev-parse`` to keep discovery and the reflog's mtime gate
-    free of subprocesses.
+    A submodule's and a worktree's ``.git`` is a file containing
+    ``gitdir: <path>``, so their refs and reflog are outside the working tree.
+    Read here rather than through ``git rev-parse`` to keep discovery and the
+    check of the reflog's mtime free of subprocesses.
     """
     marker = root / ".git"
     try:
@@ -143,7 +144,7 @@ def linked_worktrees(root: Path) -> list[Path]:
 
     Read from ``<git dir>/worktrees/*/gitdir``, whose contents are the path of
     each worktree's own ``.git`` file. A worktree whose directory has been
-    deleted keeps its entry until ``git worktree prune`` runs, so the tree is
+    deleted keeps its entry until ``git worktree prune`` runs, so the directory is
     checked for before it is returned.
     """
     try:
@@ -195,7 +196,7 @@ def _walk(root: Path, max_depth: int) -> Iterator[Path]:
 
 
 def _is_repo(directory: Path) -> bool:
-    """Return True when ``directory`` holds a ``.git`` entry.
+    """Return True when ``directory`` contains a ``.git`` entry.
 
     Tested with ``exists`` rather than ``is_dir`` because a submodule's and a
     worktree's ``.git`` is a file pointing at the git directory.
@@ -207,7 +208,7 @@ def _subdirs(directory: Path) -> list[Path]:
     """List subdirectories, skipping symlinks and dot-directories.
 
     Symlinks are skipped because one link back up the tree makes the walk
-    unbounded; dot-directories because ``~/.cache`` and its neighbours hold
+    unbounded; dot-directories because ``~/.cache`` and its neighbours contain
     nothing worth the traversal. Name either as an explicit root to include it.
     """
     try:
@@ -223,10 +224,11 @@ def _subdirs(directory: Path) -> list[Path]:
 
 
 def repo_cache_path() -> Path:
-    """Return the repo-list cache file path.
+    """Return the path of the stored repo list.
 
-    ``CBOARD2_REPO_CACHE`` wins, then ``XDG_CACHE_HOME``, then ``~/.cache`` —
-    the order :func:`cboard2.remotecache.cache_path` uses for its own file.
+    ``CBOARD2_REPO_CACHE`` is preferred over ``XDG_CACHE_HOME``, which is
+    preferred over ``~/.cache`` — the order
+    :func:`cboard2.remotecache.cache_path` uses for its own file.
     """
     override = os.environ.get(_ENV_REPO_CACHE)
     if override:
@@ -242,10 +244,10 @@ def load_repos(
     moment: float,
     ttl: float,
 ) -> list[Repo] | None:
-    """Return the stored repo list, or None when a walk is owed.
+    """Return the stored repo list, or None when the caller has to walk the roots.
 
     None covers a missing, empty, truncated, mistyped or wrong-version file, a
-    file written under a different watch list, and one older than ``ttl``
+    file written under a different config, and one older than ``ttl``
     seconds or stamped ahead of ``moment``. Nothing here raises: a bad cache
     costs a walk, not a traceback out of a poll.
     """
@@ -271,10 +273,10 @@ def save_repos(
     repos: Sequence[Repo],
     moment: float,
 ) -> bool:
-    """Write the repo list and report whether it landed.
+    """Write the repo list and report whether it was written.
 
     The write goes to a temp file in the same directory and is moved into
-    place, so a process reading the file never sees a half-written one. An
+    place, so a process reading the file never reads a half-written one. An
     unwritable directory returns False rather than raising: the caller already
     has the list, and losing the cache costs the next process one walk.
     """
@@ -338,7 +340,7 @@ def _watching(config: Config) -> dict[str, object]:
 
 
 def _stored(repo: Repo) -> dict[str, object]:
-    """Return one repo as the fields the file carries."""
+    """Return one repo as the fields stored in the file."""
     return {
         "path": str(repo.path),
         "name": repo.name,

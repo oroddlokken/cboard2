@@ -27,7 +27,8 @@ def _isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     ``repo_cache_path`` and ``cache_path`` both fall back to ``~/.cache``, so
     without this a test that builds a Board writes the machine's real repo
-    list and remote reading. A test that sets the var itself still wins.
+    list and remote state. A test that sets the var itself overrides this
+    value.
     """
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
 
@@ -40,7 +41,7 @@ def tree(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def make_repo(tree: Path) -> RepoFactory:
-    """Return a factory that plants ``.git`` markers inside :fixture:`tree`.
+    """Return a factory that creates ``.git`` markers inside :fixture:`tree`.
 
     The marker is a directory by default and a file when ``gitfile`` is set,
     which is how git records a submodule.
@@ -68,7 +69,7 @@ _GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "author@example.invalid",
     "GIT_TERMINAL_PROMPT": "0",
 }
-"""Env that keeps test repos out of reach of the machine's real git config."""
+"""Env that stops git in test repos from reading the global and system git config."""
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -112,7 +113,7 @@ def empty_git_repo(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def git_repo(empty_git_repo: Path) -> Path:
-    """Return a repo on ``main`` holding one commit of ``tracked.txt``."""
+    """Return a repo on ``main`` with one commit that adds ``tracked.txt``."""
     (empty_git_repo / "tracked.txt").write_text("one\n", encoding="utf-8")
     git(empty_git_repo, "add", "tracked.txt")
     git(empty_git_repo, "commit", "-qm", "Add tracked file")

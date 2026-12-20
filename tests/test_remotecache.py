@@ -37,14 +37,14 @@ def _cached(
     defaults: Mapping[str, tuple[str, str]] | None = None,
     branches: Mapping[str, Mapping[str, str]] | None = None,
     prs: Mapping[str, tuple[PullRequest, ...]] | None = None,
-    prs_known: bool = True,
+    prs_answered: bool = True,
 ) -> Cached:
     return Cached(
         read_at=READ_AT,
         defaults={"acme/one": ("main", SHA)} if defaults is None else defaults,
         branches={"acme/one": {"fix": SHA}} if branches is None else branches,
         prs={"acme/one": (_pr(9, draft=True), _pr(7))} if prs is None else prs,
-        prs_known=prs_known,
+        prs_answered=prs_answered,
     )
 
 
@@ -105,7 +105,7 @@ def test_a_read_survives_a_round_trip(tmp_path: Path) -> None:
     assert loaded.read_at == READ_AT
     assert loaded.defaults == {"acme/one": ("main", SHA)}
     assert loaded.branches == {"acme/one": {"fix": SHA}}
-    assert loaded.prs_known is True
+    assert loaded.prs_answered is True
     assert [pr.number for pr in loaded.prs["acme/one"]] == [9, 7]
     assert [pr.draft for pr in loaded.prs["acme/one"]] == [True, False]
     assert loaded.prs["acme/one"][0].url.endswith("/pull/9")
@@ -125,12 +125,12 @@ def test_an_origin_url_round_trips_as_its_own_key(tmp_path: Path) -> None:
 
 def test_a_failed_search_round_trips_as_unknown(tmp_path: Path) -> None:
     target = tmp_path / "remote.json"
-    save(target, _cached(prs={}, prs_known=False))
+    save(target, _cached(prs={}, prs_answered=False))
 
     loaded = load(target)
 
     assert loaded is not None
-    assert loaded.prs_known is False
+    assert loaded.prs_answered is False
     assert loaded.prs == {}
     assert loaded.defaults == {"acme/one": ("main", SHA)}
 
@@ -194,7 +194,7 @@ def test_an_entry_missing_its_branch_is_dropped_not_guessed(tmp_path: Path) -> N
             {
                 "version": VERSION,
                 "read_at": READ_AT,
-                "prs_known": True,
+                "prs_answered": True,
                 "repos": {
                     "acme/one": {"default_sha": SHA, "prs": []},
                     "acme/two": {"default_branch": "main", "default_sha": SHA},
@@ -217,7 +217,7 @@ def test_a_pr_entry_missing_its_number_is_skipped(tmp_path: Path) -> None:
             {
                 "version": VERSION,
                 "read_at": READ_AT,
-                "prs_known": True,
+                "prs_answered": True,
                 "repos": {
                     "acme/one": {
                         "default_branch": "main",
@@ -275,7 +275,7 @@ def test_a_branch_tip_that_is_not_a_sha_is_dropped(tmp_path: Path) -> None:
             {
                 "version": VERSION,
                 "read_at": READ_AT,
-                "prs_known": True,
+                "prs_answered": True,
                 "repos": {
                     "acme/one": {
                         "default_branch": "main",
@@ -301,7 +301,7 @@ def test_a_file_from_the_previous_version_is_discarded(tmp_path: Path) -> None:
             {
                 "version": VERSION - 1,
                 "read_at": READ_AT,
-                "prs_known": True,
+                "prs_answered": True,
                 "repos": {"acme/one": {"default_branch": "main", "default_sha": SHA}},
             },
         ),
@@ -317,9 +317,9 @@ def test_both_pr_lists_and_their_checks_survive_a_round_trip(tmp_path: Path) -> 
         read_at=READ_AT,
         defaults={"acme/one": ("main", SHA)},
         prs={"acme/one": (replace(_pr(4), checks="failing"),)},
-        prs_known=True,
+        prs_answered=True,
         review_prs={"acme/one": (_pr(9),)},
-        review_prs_known=True,
+        review_prs_answered=True,
     )
 
     assert save(target, cached) is True
@@ -328,7 +328,7 @@ def test_both_pr_lists_and_their_checks_survive_a_round_trip(tmp_path: Path) -> 
     assert read is not None
     assert read.prs["acme/one"][0].checks == "failing"
     assert [pr.number for pr in read.review_prs["acme/one"]] == [9]
-    assert read.review_prs_known is True
+    assert read.review_prs_answered is True
 
 
 def test_a_stored_pr_without_a_checks_field_reads_as_unknown(tmp_path: Path) -> None:
@@ -338,7 +338,7 @@ def test_a_stored_pr_without_a_checks_field_reads_as_unknown(tmp_path: Path) -> 
             {
                 "version": VERSION,
                 "read_at": READ_AT,
-                "prs_known": True,
+                "prs_answered": True,
                 "repos": {
                     "acme/one": {
                         "default_branch": "main",
@@ -356,7 +356,7 @@ def test_a_stored_pr_without_a_checks_field_reads_as_unknown(tmp_path: Path) -> 
     assert read is not None
     assert read.prs["acme/one"][0].checks == "unknown"
     assert read.review_prs == {}
-    assert read.review_prs_known is False
+    assert read.review_prs_answered is False
 
 
 def test_the_dict_coercion_helper_has_one_definition() -> None:
@@ -365,7 +365,7 @@ def test_the_dict_coercion_helper_has_one_definition() -> None:
 
 
 def test_the_truncation_flags_survive_a_round_trip(tmp_path: Path) -> None:
-    """A restart keeps knowing each search hit its limit."""
+    """After a restart, the cache still records which search hit its limit."""
     path = tmp_path / "remote.json"
     cached = replace(_cached(), prs_truncated=True, review_prs_truncated=False)
 

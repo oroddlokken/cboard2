@@ -1,4 +1,4 @@
-"""Tests for the remote read: branch staleness and the user's own open PRs."""
+"""Tests for the remote read: branch staleness and the user's own open pull requests."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
 NOW = 1_800_000_000.0
-"""A fixed clock, so the interval gate is exercised without sleeping."""
+"""A fixed clock, so the interval check is exercised without sleeping."""
 
 REMOTE_SHA = "a" * 40
 LOCAL_SHA = "b" * 40
@@ -65,7 +65,7 @@ SSH_ORIGIN = "git@git.example.com:acme/one.git"
 SYMREF = f"ref: refs/heads/trunk\tHEAD\n{REMOTE_SHA}\tHEAD\n"
 
 UPDATED_AT = "2026-09-04T12:00:35Z"
-"""The ``updatedAt`` every canned search result carries."""
+"""The ``updatedAt`` every canned search result has."""
 
 UPDATED_EPOCH = datetime(2026, 9, 4, 12, 0, 35, tzinfo=UTC).timestamp()
 
@@ -136,7 +136,7 @@ def _heads(*rows: tuple[str, str, str, str]) -> str:
 
 
 def _listing(*entries: tuple[Path, str | None]) -> str:
-    """Build ``worktree list --porcelain`` output; a None branch reads as detached."""
+    """Build ``worktree list --porcelain`` output; None means a detached HEAD."""
     return "\n".join(
         f"worktree {path}\nHEAD {LOCAL_SHA}\n"
         + (f"branch refs/heads/{branch}\n" if branch else "detached\n")
@@ -174,7 +174,7 @@ def _graphql_entry(
     default: tuple[str, str] | None = ("main", REMOTE_SHA),
     **fields: object,
 ) -> str:
-    """Build a one-repo response carrying its default branch and extra aliases."""
+    """Build a one-repo response that contains its default branch and extra aliases."""
     entry: dict[str, object] = {
         "defaultBranchRef": None
         if default is None
@@ -376,14 +376,14 @@ def test_parse_prs_reports_unusable_output_as_unknown(text: str) -> None:
     assert parse_prs(text) is None
 
 
-def test_a_repo_missing_the_remote_tip_is_behind(tmp_path: Path) -> None:
+def test_a_repo_missing_the_origin_tip_is_behind(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "one")
     git = FakeGit(
         {
             repo.path: {
                 "remote": "https://github.com/acme/one.git\n",
                 "for-each-ref": f"main\t{LOCAL_SHA}\n",
-                "merge-base": None,  # local main does not contain the remote tip
+                "merge-base": None,  # local main does not contain the origin tip
             },
         },
     )
@@ -396,7 +396,7 @@ def test_a_repo_missing_the_remote_tip_is_behind(tmp_path: Path) -> None:
     assert state.slug == "acme/one"
     assert state.default_branch == "main"
     assert state.default_sha == REMOTE_SHA
-    assert state.default_known is True
+    assert state.default_answered is True
     assert state.behind_default is True
 
 
@@ -427,7 +427,7 @@ def test_a_local_default_branch_ahead_of_the_remote_is_not_behind(
             repo.path: {
                 "remote": "https://github.com/acme/one.git\n",
                 "for-each-ref": f"main\t{LOCAL_SHA}\n",
-                "merge-base": "",  # local main already contains the remote tip
+                "merge-base": "",  # local main already contains the origin tip
             },
         },
     )
@@ -472,7 +472,7 @@ def test_a_pull_clears_behind_without_another_network_call(tmp_path: Path) -> No
     assert reader.cached(repo.path).behind_default is True
     calls_after_read = len(gh.calls)
 
-    # The user runs git pull: local main now sits on the remote tip.
+    # The user runs git pull: local main now points at the origin tip.
     answers["for-each-ref"] = f"main\t{REMOTE_SHA}\n"
     reader.refresh_local([repo])
 
@@ -559,7 +559,7 @@ def test_an_origin_that_answers_nothing_is_unknown(tmp_path: Path) -> None:
     state = reader.cached(repo.path)
     assert state.origin == "https://gitlab.com/acme/one.git"
     assert state.slug is None
-    assert state.default_known is False
+    assert state.default_answered is False
     assert state.behind_default is False
 
 
@@ -574,7 +574,7 @@ def test_a_repo_with_no_origin_at_all_is_unknown(tmp_path: Path) -> None:
 
     state = reader.cached(repo.path)
     assert state.origin is None
-    assert state.prs_known is False
+    assert state.prs_answered is False
 
 
 def test_an_origin_off_github_gets_its_default_branch_from_ls_remote(
@@ -586,7 +586,7 @@ def test_an_origin_off_github_gets_its_default_branch_from_ls_remote(
             repo.path: {
                 "remote": f"{SSH_ORIGIN}\n",
                 "for-each-ref": f"trunk\t{LOCAL_SHA}\n",
-                "merge-base": None,  # local trunk does not contain the remote tip
+                "merge-base": None,  # local trunk does not contain the origin tip
             },
         },
     )
@@ -602,7 +602,7 @@ def test_an_origin_off_github_gets_its_default_branch_from_ls_remote(
     assert state.slug is None
     assert state.default_branch == "trunk"
     assert state.default_sha == REMOTE_SHA
-    assert state.default_known is True
+    assert state.default_answered is True
     assert state.behind_default is True
 
 
@@ -619,7 +619,7 @@ def test_an_origin_off_github_reports_no_prs_rather_than_unread(
 
     state = reader.cached(repo.path)
     assert state.prs == ()
-    assert state.prs_known is True
+    assert state.prs_answered is True
 
 
 def test_a_github_origin_is_never_asked_over_the_network_twice(
@@ -670,7 +670,7 @@ def test_a_repo_the_query_omitted_is_unknown_not_current(tmp_path: Path) -> None
     reader.read([repo], NOW)
 
     state = reader.cached(repo.path)
-    assert state.default_known is False
+    assert state.default_answered is False
     assert state.behind_default is False
 
 
@@ -699,7 +699,7 @@ def test_prs_reach_the_repo_that_matches_their_slug(tmp_path: Path) -> None:
     assert [pr.number for pr in reader.cached(mine.path).prs] == [5, 4]
     assert reader.cached(mine.path).draft_count == 1
     assert reader.cached(theirs.path).prs == ()
-    assert reader.cached(theirs.path).prs_known is True
+    assert reader.cached(theirs.path).prs_answered is True
 
 
 def test_a_repo_cloned_twice_gets_the_same_prs(tmp_path: Path) -> None:
@@ -736,8 +736,8 @@ def test_a_failed_search_leaves_prs_unknown(tmp_path: Path) -> None:
     reader.read([repo], NOW)
 
     state = reader.cached(repo.path)
-    assert state.prs_known is False
-    assert state.default_known is True
+    assert state.prs_answered is False
+    assert state.default_answered is True
 
 
 def test_gh_returning_nothing_leaves_every_repo_unknown(tmp_path: Path) -> None:
@@ -754,8 +754,8 @@ def test_gh_returning_nothing_leaves_every_repo_unknown(tmp_path: Path) -> None:
     reader.read([repo], NOW)
 
     state = reader.cached(repo.path)
-    assert state.default_known is False
-    assert state.prs_known is False
+    assert state.default_answered is False
+    assert state.prs_answered is False
     assert state.behind_default is False
 
 
@@ -904,14 +904,14 @@ def test_prime_serves_the_stored_read_without_touching_the_network(
         read_at=NOW - 60.0,
         defaults={"acme/one": ("main", REMOTE_SHA)},
         prs={"acme/one": (_pr_object(4),)},
-        prs_known=True,
+        prs_answered=True,
     )
     reader = RemoteReader(300.0, runner=git, gh=gh, load=lambda: stored)
 
     assert reader.prime([repo]) is True
 
     state = reader.cached(repo.path)
-    assert state.default_known is True
+    assert state.default_answered is True
     assert state.behind_default is True
     assert [pr.number for pr in state.prs] == [4]
     assert reader.read_at == NOW - 60.0
@@ -996,7 +996,7 @@ def test_a_read_hands_only_this_read_to_the_saver(tmp_path: Path) -> None:
     assert len(saved) == 1
     assert saved[0].read_at == NOW
     assert dict(saved[0].defaults) == {"acme/one": ("main", REMOTE_SHA)}
-    assert saved[0].prs_known is True
+    assert saved[0].prs_answered is True
     assert [pr.number for pr in saved[0].prs["acme/one"]] == [4]
 
 
@@ -1017,7 +1017,7 @@ def test_a_failed_search_is_saved_as_unknown(tmp_path: Path) -> None:
     )
     reader.read([repo], NOW)
 
-    assert saved[0].prs_known is False
+    assert saved[0].prs_answered is False
     assert dict(saved[0].prs) == {}
 
 
@@ -1027,7 +1027,7 @@ def test_a_worktree_shares_its_repos_remote_reading(tmp_path: Path) -> None:
     answers = {
         "remote": "https://github.com/acme/one.git\n",
         "for-each-ref": f"main\t{LOCAL_SHA}\n",
-        "merge-base": None,  # local main does not contain the remote tip
+        "merge-base": None,  # local main does not contain the origin tip
     }
     git = FakeGit({main.path: answers, side.path: answers})
     gh = FakeGh(
@@ -1171,7 +1171,7 @@ def test_parse_branch_tips_round_trips_a_built_query() -> None:
 
 
 def _merged_node(number: int) -> dict[str, object]:
-    """Build one ``pullRequests`` connection carrying a single merged PR."""
+    """Build one ``pullRequests`` connection that contains a single merged PR."""
     return {
         "nodes": [
             {
@@ -1185,7 +1185,7 @@ def _merged_node(number: int) -> dict[str, object]:
 
 
 def _merged_graphql(number: int = 12) -> str:
-    """Build a one-repo answer whose asked-about branch carries a merged PR."""
+    """Build a one-repo answer whose asked-about branch has a merged PR."""
     return _graphql_entry(
         ("main", REMOTE_SHA),
         b0={"target": {"oid": REMOTE_SHA}},
@@ -1259,7 +1259,7 @@ def test_moving_off_the_merged_branch_clears_it_before_the_next_read(
 def _branch_git(
     repo: Repo, *, branch: str = "fix", merge_base: str | None = None
 ) -> FakeGit:
-    """Build a runner for a repo sitting on ``branch`` with ``main`` current."""
+    """Build a runner for a repo with ``branch`` checked out and ``main`` current."""
     return FakeGit(
         {
             repo.path: {
@@ -1287,20 +1287,20 @@ def test_a_branch_missing_the_origin_tip_is_behind(tmp_path: Path) -> None:
     assert state.branch == "fix"
     assert state.branch_remote == "fix"
     assert state.branch_sha == REMOTE_SHA
-    assert state.branch_known is True
+    assert state.branch_answered is True
     assert state.behind_branch is True
     assert state.behind_default is False
 
 
 def test_a_branch_ahead_of_the_origin_is_not_behind(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "one")
-    git = _branch_git(repo, merge_base="")  # the branch already holds the origin tip
+    git = _branch_git(repo, merge_base="")  # the branch already contains the origin tip
     gh = FakeGh(graphql=_graphql_refs(("main", REMOTE_SHA), b0=REMOTE_SHA), prs="[]")
     reader = RemoteReader(runner=git, gh=gh)
     reader.read([repo], NOW)
 
     assert reader.cached(repo.path).behind_branch is False
-    assert reader.cached(repo.path).branch_known is True
+    assert reader.cached(repo.path).branch_answered is True
 
 
 def test_a_branch_level_with_the_origin_asks_no_merge_base(tmp_path: Path) -> None:
@@ -1335,7 +1335,7 @@ def test_a_branch_the_origin_does_not_have_is_not_behind(tmp_path: Path) -> None
     state = reader.cached(repo.path)
     assert state.branch_remote == "spike"
     assert state.branch_sha is None
-    assert state.branch_known is True
+    assert state.branch_answered is True
     assert state.behind_branch is False
 
 
@@ -1387,12 +1387,12 @@ def test_a_branch_tracking_another_remote_is_left_unanswered(tmp_path: Path) -> 
     state = reader.cached(repo.path)
     assert state.branch == "fix"
     assert state.branch_remote is None
-    assert state.branch_known is False
+    assert state.branch_answered is False
     assert state.behind_branch is False
     assert "b0" not in gh.calls[0][3]
 
 
-def test_a_detached_checkout_has_no_branch_answer(tmp_path: Path) -> None:
+def test_a_detached_head_has_no_branch_answer(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "one")
     git = FakeGit(
         {
@@ -1411,7 +1411,7 @@ def test_a_detached_checkout_has_no_branch_answer(tmp_path: Path) -> None:
 
     state = reader.cached(repo.path)
     assert state.branch is None
-    assert state.branch_known is False
+    assert state.branch_answered is False
     assert state.behind_branch is False
 
 
@@ -1427,9 +1427,9 @@ def test_a_checkout_of_the_default_branch_keeps_the_default_answer(
     state = reader.cached(repo.path)
     assert state.branch == "main"
     assert state.branch_remote is None
-    assert state.branch_known is False
+    assert state.branch_answered is False
     assert state.behind_branch is False
-    assert state.behind_default is True  # the answer the default column carries
+    assert state.behind_default is True  # the value the default column shows
 
 
 def test_an_origin_that_could_not_be_read_leaves_the_branch_unknown(
@@ -1441,12 +1441,12 @@ def test_an_origin_that_could_not_be_read_leaves_the_branch_unknown(
     reader.read([repo], NOW)
 
     state = reader.cached(repo.path)
-    assert state.default_known is False
-    assert state.branch_known is False
+    assert state.default_answered is False
+    assert state.branch_answered is False
     assert state.behind_branch is False
 
 
-def test_an_offsite_origin_is_asked_about_the_branch_in_the_same_call(
+def test_an_origin_off_github_is_asked_about_the_branch_in_the_same_call(
     tmp_path: Path,
 ) -> None:
     repo = _repo(tmp_path, "one")
@@ -1509,7 +1509,7 @@ def test_a_checkout_that_moved_since_the_read_drops_the_branch_answer(
     state = reader.cached(repo.path)
     assert state.branch == "other"
     assert state.branch_remote is None
-    assert state.branch_known is False
+    assert state.branch_answered is False
     assert state.behind_branch is False
 
 
@@ -1580,7 +1580,7 @@ def test_prime_serves_the_stored_branch_tips(tmp_path: Path) -> None:
     assert state.behind_branch is True
 
 
-def test_a_review_requested_pr_lands_on_its_own_list(tmp_path: Path) -> None:
+def test_a_review_requested_pr_is_listed_in_review_prs(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "one")
     git = FakeGit({repo.path: {"remote": "https://github.com/acme/one.git\n"}})
     gh = FakeGh(
@@ -1593,10 +1593,10 @@ def test_a_review_requested_pr_lands_on_its_own_list(tmp_path: Path) -> None:
     state = reader.cached(repo.path)
 
     assert state.prs == ()
-    assert state.prs_known is True
+    assert state.prs_answered is True
     assert [pr.number for pr in state.review_prs] == [12]
     assert state.review_prs[0].title == "Their change"
-    assert state.review_prs_known is True
+    assert state.review_prs_answered is True
 
 
 def test_a_failing_rollup_reaches_the_pull_request(tmp_path: Path) -> None:
@@ -1643,7 +1643,7 @@ def test_every_rollup_state_maps_to_one_checks_value(
     assert reader.cached(repo.path).prs[0].checks == expected
 
 
-def test_a_repo_holding_both_kinds_keeps_them_apart(tmp_path: Path) -> None:
+def test_a_repo_with_both_kinds_keeps_them_apart(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "one")
     git = FakeGit({repo.path: {"remote": "https://github.com/acme/one.git\n"}})
     gh = FakeGh(
@@ -1705,19 +1705,21 @@ def test_a_failed_review_search_is_unknown_without_blanking_the_others(
     reader.read([repo], NOW)
     state = reader.cached(repo.path)
 
-    assert state.prs_known is True
-    assert state.review_prs_known is False
+    assert state.prs_answered is True
+    assert state.review_prs_answered is False
     assert state.review_prs == ()
 
 
-def test_a_cache_from_before_review_prs_reads_as_unknown(tmp_path: Path) -> None:
+def test_a_cache_from_before_the_review_requested_prs_reads_as_unknown(
+    tmp_path: Path,
+) -> None:
     repo = _repo(tmp_path, "one")
     git = FakeGit({repo.path: {"remote": "https://github.com/acme/one.git\n"}})
     stale = Cached(
         read_at=NOW,
         defaults={"acme/one": ("main", REMOTE_SHA)},
         prs={"acme/one": (_pr_object(4),)},
-        prs_known=True,
+        prs_answered=True,
     )
     reader = RemoteReader(
         runner=git,
@@ -1731,7 +1733,7 @@ def test_a_cache_from_before_review_prs_reads_as_unknown(tmp_path: Path) -> None
     assert [pr.number for pr in state.prs] == [4]
     assert state.prs[0].checks == CHECKS_UNKNOWN
     assert state.review_prs == ()
-    assert state.review_prs_known is False
+    assert state.review_prs_answered is False
 
 
 def test_both_pr_lists_are_stored_for_the_next_process(tmp_path: Path) -> None:
@@ -1748,8 +1750,8 @@ def test_both_pr_lists_are_stored_for_the_next_process(tmp_path: Path) -> None:
     )
     reader.read([repo], NOW)
 
-    assert saved[-1].prs_known is True
-    assert saved[-1].review_prs_known is True
+    assert saved[-1].prs_answered is True
+    assert saved[-1].review_prs_answered is True
     assert [pr.number for pr in saved[-1].review_prs["acme/one"]] == [9]
     assert saved[-1].prs["acme/one"][0].checks == CHECKS_PENDING
 
@@ -1767,7 +1769,7 @@ def test_worst_checks_ranks_the_state_worth_acting_on_first() -> None:
     assert checks_mark(CHECKS_NONE) == ""
 
 
-def test_a_read_landing_between_the_patch_and_the_fold_keeps_its_reading(
+def test_a_read_finishing_between_the_patch_and_the_fold_keeps_its_reading(
     tmp_path: Path,
 ) -> None:
     """A poll patch computed before a read folds onto the read, not over it."""
@@ -1812,11 +1814,11 @@ class _SwappingStates(dict[Path, RemoteState]):
         self.rebuilt = rebuilt
 
     def __iter__(self) -> Iterator[Path]:
-        self.reader._states = self.rebuilt  # noqa: SLF001 — the read landing mid-call
+        self.reader._states = self.rebuilt  # noqa: SLF001 — read finishes mid-call
         return super().__iter__()
 
 
-def test_forget_absent_survives_a_read_landing_mid_call(tmp_path: Path) -> None:
+def test_forget_absent_survives_a_read_finishing_mid_call(tmp_path: Path) -> None:
     """A rebuild between the snapshot and the deletes keeps its live entry."""
     live = _repo(tmp_path, "one")
     gone = _repo(tmp_path, "two")
@@ -1824,7 +1826,7 @@ def test_forget_absent_survives_a_read_landing_mid_call(tmp_path: Path) -> None:
     fresh = RemoteState(
         origin="https://github.com/acme/one.git",
         default_sha=REMOTE_SHA,
-        default_known=True,
+        default_answered=True,
     )
     swapping = _SwappingStates(reader, {live.path: fresh})
     swapping[live.path] = RemoteState()
@@ -1898,7 +1900,7 @@ def test_the_worker_count_matches_the_measurement_in_the_docstring() -> None:
     assert f"at {REMOTE_MAX_WORKERS} workers" in RemoteReader.__doc__
 
 
-def test_a_stalled_probe_does_not_hold_the_batch(
+def test_a_probe_past_the_timeout_does_not_block_the_batch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1935,7 +1937,7 @@ def test_a_stalled_probe_does_not_hold_the_batch(
 
     assert elapsed < 2.0
     assert reader.cached(quick.path).default_branch == "trunk"
-    assert reader.cached(slow.path).default_known is False
+    assert reader.cached(slow.path).default_answered is False
 
 
 def test_the_independent_read_phases_overlap(tmp_path: Path) -> None:
@@ -1943,8 +1945,8 @@ def test_the_independent_read_phases_overlap(tmp_path: Path) -> None:
 
     The barrier only clears when all four are in flight, so a sequential read
     breaks it rather than passing. ``worktree list`` is left out: it shares a
-    pool task with ``for-each-ref`` and runs after it, so waiting on it would
-    hold a barrier the other three have already cleared.
+    pool task with ``for-each-ref`` and runs after it, so it would wait at a
+    barrier the other three have already passed.
     """
     repo = _repo(tmp_path, "one")
     at_once = threading.Barrier(4)
@@ -1991,7 +1993,7 @@ def test_a_pr_timestamp_needs_an_offset(updated: str, expected: float | None) ->
 
 
 def _search_results(count: int) -> str:
-    """Build a search result set of ``count`` PRs, all on one repo."""
+    """Build a search result set of ``count`` pull requests, all on one repo."""
     return json.dumps([_pr("acme/one", number) for number in range(1, count + 1)])
 
 
@@ -2020,7 +2022,7 @@ def test_a_search_at_the_limit_reports_its_prs_truncated(
 
 
 def test_the_review_search_reports_its_own_truncation(tmp_path: Path) -> None:
-    """The two searches hit the limit separately, and carry separate flags."""
+    """The two searches hit the limit separately, and set separate flags."""
     repo = _repo(tmp_path, "one")
     git = FakeGit({repo.path: {"remote": "https://github.com/acme/one.git\n"}})
     gh = FakeGh(
@@ -2047,20 +2049,20 @@ def test_a_failed_search_reports_no_truncation(tmp_path: Path) -> None:
     assert reader.read([repo], NOW) is True
 
     state = reader.cached(repo.path)
-    assert state.prs_known is False
+    assert state.prs_answered is False
     assert state.prs_truncated is False
     assert state.review_prs_truncated is False
 
 
 def test_prime_serves_the_stored_truncation_flags(tmp_path: Path) -> None:
-    """A restart inside the interval keeps saying the PR list is short."""
+    """The stored truncation flags survive a restart inside the remote interval."""
     repo = _repo(tmp_path, "one")
     git = FakeGit({repo.path: {"remote": "https://github.com/acme/one.git\n"}})
     stored = Cached(
         read_at=NOW - 60.0,
         defaults={"acme/one": ("main", REMOTE_SHA)},
         prs={"acme/one": (_pr_object(4),)},
-        prs_known=True,
+        prs_answered=True,
         prs_truncated=True,
     )
     reader = RemoteReader(
@@ -2077,7 +2079,7 @@ def test_prime_serves_the_stored_truncation_flags(tmp_path: Path) -> None:
 
 
 def test_an_unchanged_second_poll_runs_no_local_git_batch(git_repo: Path) -> None:
-    """The gate this guards: an idle watch list must not respawn git every 2s."""
+    """The ref mark check this tests: an idle repo list must not respawn git each 2s."""
     repo = Repo(path=git_repo, name="repo", dormant=False)
     git = FakeGit(
         {
@@ -2100,7 +2102,7 @@ def test_an_unchanged_second_poll_runs_no_local_git_batch(git_repo: Path) -> Non
     assert len(git.calls) == settled
 
 
-def test_a_moved_ref_reopens_the_gate(git_repo: Path) -> None:
+def test_a_moved_ref_reruns_the_local_git_batches(git_repo: Path) -> None:
     repo = Repo(path=git_repo, name="repo", dormant=False)
     git = FakeGit(
         {
@@ -2127,6 +2129,6 @@ def test_a_moved_ref_reopens_the_gate(git_repo: Path) -> None:
     assert len(git.calls) > settled
 
 
-def test_a_family_with_no_git_directory_is_never_gated(tmp_path: Path) -> None:
+def test_a_family_with_no_git_directory_has_no_ref_mark(tmp_path: Path) -> None:
     """A path the mark cannot stat has to run both batches every poll."""
     assert ref_mark(tmp_path / "missing" / ".git") is None

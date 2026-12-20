@@ -1,8 +1,8 @@
 """Launcher for the dashboard, kept apart from the CLI so ``ls`` stays light.
 
 Importing this module pulls in Textual. :mod:`cboard2.cli` imports it inside
-the branch that needs it, so a statusline calling ``cboard2 busy`` never pays
-for the UI.
+the branch that needs it, so a statusline running ``cboard busy`` never
+imports Textual.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ def launch() -> int:
     try:
         config = load_config()
     except ConfigError as exc:
-        sys.stderr.write(f"cboard2: {exc}\n")
+        sys.stderr.write(f"cboard: {exc}\n")
         return 2
     CboardApp(Board(config)).run()
     return 0

@@ -1,4 +1,7 @@
-"""Tests for polling git state and holding dormant repos to their interval."""
+"""Tests for polling git state and for the dormant interval.
+
+A dormant repo is polled at most once per dormant interval.
+"""
 
 from __future__ import annotations
 
@@ -65,7 +68,7 @@ def test_counts_staged_unstaged_and_untracked(git_repo: Path) -> None:
     assert state.head_time is not None
 
 
-def test_clean_repo_reports_no_changes(git_repo: Path) -> None:
+def test_clean_repo_reports_zero_dirty_counts(git_repo: Path) -> None:
     state = Poller(INTERVAL).poll([_repo(git_repo)])[0]
 
     assert state.dirty == 0
@@ -148,7 +151,9 @@ def test_dormant_repo_is_skipped_on_the_next_tick(tmp_path: Path) -> None:
     assert next(s for s in states if s.path == old.path).polled_at == 1000.0
 
 
-def test_dormant_repo_is_polled_once_the_interval_passes(tmp_path: Path) -> None:
+def test_dormant_repo_is_polled_once_the_dormant_interval_passes(
+    tmp_path: Path,
+) -> None:
     runner = RecordingRunner({"status": ""})
     poller = Poller(INTERVAL, runner=runner)
     old = _repo(tmp_path / "old", dormant=True)
@@ -160,7 +165,7 @@ def test_dormant_repo_is_polled_once_the_interval_passes(tmp_path: Path) -> None
     assert runner.paths_for("status") == [old.path]
 
 
-def test_force_polls_a_dormant_repo_inside_its_window(tmp_path: Path) -> None:
+def test_force_polls_a_dormant_repo_inside_its_dormant_interval(tmp_path: Path) -> None:
     runner = RecordingRunner({"status": ""})
     poller = Poller(INTERVAL, runner=runner)
     old = _repo(tmp_path / "old", dormant=True)
@@ -250,7 +255,7 @@ def test_a_clone_labels_itself(git_repo: Path) -> None:
     assert state.row_label == git_repo.name
 
 
-def test_a_conflict_counts_apart_from_the_ordinary_edits(git_repo: Path) -> None:
+def test_unmerged_paths_count_apart_from_the_dirty_counts(git_repo: Path) -> None:
     git(git_repo, "checkout", "-qb", "theirs")
     (git_repo / "tracked.txt").write_text("theirs\n", encoding="utf-8")
     git(git_repo, "commit", "-qam", "Theirs")
@@ -397,7 +402,7 @@ def test_a_capped_stash_depth_is_marked_as_partial() -> None:
     assert state_parts(state) == ["stash 1000+"]
 
 
-def test_an_uncapped_reading_carries_no_marker() -> None:
+def test_an_uncapped_reading_has_no_marker() -> None:
     state = RepoState(
         path=Path("/tmp/repo"),  # noqa: S108 — never touched, only rendered
         name="repo",

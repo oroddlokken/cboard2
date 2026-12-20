@@ -11,25 +11,27 @@ resets an existing `release/v<version>` branch to `main`, force-pushes it with l
 The branch work happens in this clone rather than in a worktree. The tree has to be clean, and
 the script checks out `release/v<version>` and returns you to the branch you started on.
 
-An existing branch counts whether or not this clone has it. A remote-only branch is fetched,
-because branching off `main` instead forks a sibling commit no push can fast-forward.
+An existing branch counts whether or not this clone has it. A branch that exists only on origin is
+fetched, because a branch created from `main` instead has diverged from the remote branch, and git
+rejects its push as a non-fast-forward.
 
-The tag goes out only after the branch push lands, and a rejected push deletes the local tag and
-stops. `tests/test_release_prep.py` drives both paths against a bare local remote.
+The tag is pushed only after the branch push succeeds, and a rejected push deletes the local tag
+and stops. `tests/test_release_prep.py` drives both paths against a bare local remote.
 
-Merging that pull request fires `.github/workflows/publish.yml`. It tags `vX.Y.Z`, builds the
+Merging that pull request triggers `.github/workflows/publish.yml`. It tags `vX.Y.Z`, builds the
 wheel and sdist, creates the GitHub release, and pushes a formula commit to the
 `oroddlokken/homebrew-tap` repo. The merge is the irreversible step, and it is the user's to make.
 
 Run `just release-prep` only when the user names a version and asks for a release, and leave the
 merge to them. `just next` reports the candidate patch and minor versions and changes nothing.
 
-The branch name is load-bearing. `publish.yml` fires only for a merged pull request whose head
-branch starts with `release/v`; landing the same commits any other way publishes nothing.
+The branch name decides whether a release is published. `publish.yml` runs only for a merged pull
+request whose head branch starts with `release/v`; merging the same commits any other way
+publishes nothing.
 
 `publish.yml` and `ci.yml` both run `just lint-all` and `just test-all`, and each sets up its own
-toolchain. A step added to one has to be added to the other, or the failure surfaces at release
-time, when the merge has already landed on `main`.
+toolchain. A step added to one has to be added to the other, or the failure appears at release
+time, when the pull request is already merged into `main`.
 
 ## Homebrew formula
 
@@ -40,8 +42,9 @@ release.
 Hand edits cover structural changes only: a new runtime dependency, a changed entry point. Wait for
 user confirmation before making one, and say so when a CLI change requires it.
 
-The formula file keeps the distribution's name while the binary is `cboard`, so
-`brew install oroddlokken/tap/cboard2` puts `cboard` on PATH.
+The formula file keeps the distribution's name while the command is `cboard`, so
+`brew install oroddlokken/tap/cboard2` installs the `cboard` command and links it into Homebrew's
+`bin` directory, which is on PATH.
 
 The tap is a separate repo with no checkout under `~/git`. Clone it before editing rather than
 assuming a nearby directory is it.
@@ -50,10 +53,11 @@ The `update-homebrew` job reads `HOMEBREW_TAP_TOKEN` from this repo's secrets â€
 `contents:write` on the tap. The publish job probes that write access ahead of the tag push, so a
 token that can only read the tap fails the release before anything is published.
 
-## `just check-sdist` guards the tarball
+## `just check-sdist` guards the sdist
 
-`scripts/check-sdist` fails a source distribution over 1 MiB or holding a top-level entry outside
-its allowlist. The include-list in `pyproject.toml` is what keeps the tarball to `src/`, `docs/`
+`scripts/check-sdist` fails a source distribution (sdist) over 1 MiB or one that contains a
+top-level entry outside its allowlist. The include-list in `pyproject.toml` is what keeps the sdist
+to `src/`, `docs/`
 and three files; nothing else notices that section being loosened.
 
 It runs on every pull request in `ci.yml`, and in `publish.yml` ahead of the tag push, because that

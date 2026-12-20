@@ -62,8 +62,8 @@ class _Walks:
         return discover(config)
 
 
-class _GatedWalk(_Walks):
-    """A walk that holds the board's scan open until the test lets it finish."""
+class _BlockingWalk(_Walks):
+    """A walk that blocks the board's scan until the test sets its ``release`` event."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -94,14 +94,16 @@ class _AnnouncingLock:
         self._inner.release()
 
 
-def _gate(board: Board, walk: _GatedWalk, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run every scan through ``walk`` and announce every caller of the lock."""
+def _patch_scan(
+    board: Board, walk: _BlockingWalk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run every walk through ``walk`` and announce every caller of the lock."""
     monkeypatch.setattr("cboard2.board.discover", walk)
     monkeypatch.setattr(board, "_scan_lock", _AnnouncingLock(board._scan_lock))  # noqa: SLF001
 
 
 def _arrived(board: Board, *, count: int) -> bool:
-    """Wait until ``count`` callers have announced themselves at the scan lock."""
+    """Wait until ``count`` callers have announced themselves at ``_scan_lock``."""
     lock = cast("_AnnouncingLock", board._scan_lock)  # noqa: SLF001
     return all(lock.arrived.acquire(timeout=30) for _ in range(count))
 
@@ -153,7 +155,7 @@ def test_the_first_refresh_always_scans(tmp_path: Path) -> None:
     assert len(_board(tmp_path).refresh(now=START)) == 1
 
 
-def test_a_quiet_rescan_leaves_the_repo_list_alone(tmp_path: Path) -> None:
+def test_a_rescan_with_no_new_repo_leaves_the_repo_list_alone(tmp_path: Path) -> None:
     only = _init(tmp_path, "only")
     board = _board(tmp_path)
     board.refresh(now=START)
@@ -219,7 +221,7 @@ def test_a_second_board_takes_the_stored_repo_list(
 
 
 @pytest.mark.usefixtures("repo_cache")
-def test_a_repo_cloned_after_the_window_still_appears(
+def test_a_repo_cloned_after_the_rescan_interval_still_appears(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -253,11 +255,14 @@ def test_a_corrupt_stored_repo_list_costs_a_walk_and_nothing_else(
 
 
 @pytest.mark.usefixtures("repo_cache")
-def test_a_second_scan_in_one_process_walks_rather_than_reading_the_file(
+def test_a_second_walk_in_one_process_walks_rather_than_reading_the_stored_repo_list(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The stored list answers a cold start, never a board that has scanned."""
+    """The stored repo list is read on a cold start only.
+
+    A board that has already walked the roots walks them again.
+    """
     _init(tmp_path, "first")
     walks = _Walks()
     monkeypatch.setattr("cboard2.board.discover", walks)
@@ -277,9 +282,9 @@ def test_two_concurrent_rescans_walk_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _init(tmp_path, "only")
-    walk = _GatedWalk()
+    walk = _BlockingWalk()
     board = _board(tmp_path)
-    _gate(board, walk, monkeypatch)
+    _patch_scan(board, walk, monkeypatch)
 
     first = threading.Thread(target=board.rescan, kwargs={"now": START})
     first.start()
@@ -303,9 +308,9 @@ def test_a_poll_and_a_remote_read_share_the_first_walk(
     """The dashboard starts both threads from on_mount, moments apart."""
     repo = _init(tmp_path, "alpha")
     git(repo, "remote", "add", "origin", "https://github.com/acme/alpha.git")
-    walk = _GatedWalk()
+    walk = _BlockingWalk()
     board = Board(_config(tmp_path, remote=True), remote=RemoteReader(gh=_CountingGh()))
-    _gate(board, walk, monkeypatch)
+    _patch_scan(board, walk, monkeypatch)
 
     poll = threading.Thread(target=board.refresh, kwargs={"now": START})
     poll.start()
@@ -322,7 +327,7 @@ def test_a_poll_and_a_remote_read_share_the_first_walk(
 
 
 def test_a_rescan_rebuilds_the_path_mapping(tmp_path: Path) -> None:
-    """A mapping left over from the last scan cannot place a repo cloned since."""
+    """A mapping left over from the last walk cannot place a repo cloned since."""
     _init(tmp_path, "first")
     board = _board(tmp_path)
     board.refresh(now=START)
@@ -349,7 +354,10 @@ def test_entries_reads_only_the_named_repo(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cost this guards: one modal must not merge every watched reflog."""
+    """The cost this guards: one modal must not merge every reflog.
+
+    That is the reflog of every repo in the repo list.
+    """
     (tmp_path / "one").mkdir()
     git(tmp_path / "one", "init", "-b", "main", "-q")
     board = _board(tmp_path)
@@ -372,7 +380,7 @@ def test_entries_reads_only_the_named_repo(
     assert asked == [wanted]
 
 
-def test_entries_of_an_unwatched_path_is_empty(tmp_path: Path) -> None:
+def test_entries_of_a_path_not_in_the_repo_list_is_empty(tmp_path: Path) -> None:
     (tmp_path / "one").mkdir()
     git(tmp_path / "one", "init", "-b", "main", "-q")
     board = _board(tmp_path)

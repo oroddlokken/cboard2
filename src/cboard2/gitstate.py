@@ -4,12 +4,13 @@ Two calls per repo — one ``status --porcelain=v2 --branch`` and one ``log -1``
 — run across a thread pool. Measured on the author's machine: 94 repos in 0.28s
 at 16 workers, against 1.4s serially.
 
-A halted merge or rebase and the stash depth come from the git directory
-instead of a third call: both are a marker file whose presence is the answer.
+A merge or rebase in progress and the number of stash entries are read from
+the git directory instead of a third call: both are a marker file whose
+presence is the answer.
 
-A repo the config marks dormant is held back to its long interval instead of
-being polled every tick, so a shelf of archived clones costs nothing per
-second. :meth:`Poller.poll` with ``force=True`` ignores that window.
+A repo the config marks dormant is polled once per ``dormant_interval``
+instead of every 2 seconds, so a shelf of archived repos costs nothing per
+second. :meth:`Poller.poll` with ``force=True`` ignores the dormant interval.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ STATUS_CAP = 5000
 """Status entry lines parsed per repo before the counts are called partial.
 
 A repo with 50k untracked files would otherwise be parsed in full on every 2s
-tick. Past this many entries the counts and paths cover the first
+poll. Past this many entries the counts and paths cover the first
 :data:`STATUS_CAP` lines only.
 """
 _HEAD_ARGS = ("log", "-1", "--format=%s%x09%ct")
@@ -51,7 +52,7 @@ _PATH_FIELD_INDEX = {"1": 8, "2": 9, "u": 10}
 """Field index of the path on each kind of porcelain-v2 entry line."""
 
 NO_OPERATION = "none"
-"""The value :attr:`RepoState.operation` takes when nothing is halted."""
+"""The value of :attr:`RepoState.operation` when no operation is in progress."""
 
 _OPERATION_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("rebase", ("rebase-merge", "rebase-apply")),
@@ -60,22 +61,23 @@ _OPERATION_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("revert", ("REVERT_HEAD",)),
     ("bisect", ("BISECT_LOG",)),
 )
-"""Entries git leaves in the git directory while an operation waits on the user.
+"""Entries git leaves in the git directory while an operation is in progress.
 
 Checked in the order git resolves them: a rebase that stopped on a conflict
 also has a ``MERGE_HEAD``, and rebase is the operation the user has to finish.
 """
 
 STASH_CAP = 1000
-"""Stash reflog lines counted per repo before the depth is called approximate."""
+"""Stash reflog lines counted per repo before the count is called approximate."""
 
 _STASH_LOG = "logs/refs/stash"
 _STASH_REF = "refs/stash"
-"""Where the stash depth is read from, without running ``git stash list``.
+"""Where the number of stash entries is read from, without running ``git stash list``.
 
 The reflog has one line per entry and is rewritten on a drop, so its line count
-is the depth. A repo whose reflog is missing falls back to whether the ref
-exists at all, which is worth one line of report rather than none.
+is the number of stash entries. A repo whose reflog is missing falls back to
+whether the ref exists at all, which is worth one line of report rather than
+none.
 """
 
 
@@ -84,7 +86,7 @@ class RepoState:
     """One repo as of ``polled_at``.
 
     ``readable`` is False when git failed or timed out; the repo keeps its row
-    so a broken clone stays visible rather than vanishing from the dashboard.
+    so a broken repo stays visible rather than vanishing from the dashboard.
     """
 
     path: Path
@@ -101,16 +103,16 @@ class RepoState:
     unstaged: int = 0
     untracked: int = 0
     unmerged: int = 0
-    """Paths git reports as conflicted, counted apart from the ordinary edits."""
+    """Paths git reports as unmerged, counted apart from the dirty counts."""
 
     operation: str = NO_OPERATION
-    """The halted operation: merge, rebase, cherry-pick, revert, bisect or none."""
+    """The operation in progress: merge, rebase, cherry-pick, revert, bisect or none."""
 
     stashed: int = 0
     """Entries on the stash, shared with this repo's linked worktrees."""
 
     stashed_capped: bool = False
-    """The stash holds more than :data:`STASH_CAP` entries, so ``stashed`` is that."""
+    """The stash has more than :data:`STASH_CAP` entries, so ``stashed`` is that."""
 
     ahead: int = 0
     behind: int = 0
@@ -126,12 +128,12 @@ class RepoState:
 
     @property
     def dirty(self) -> int:
-        """Total changed entries: staged, unstaged, untracked and conflicted."""
+        """Total changed entries: staged, unstaged, untracked and unmerged."""
         return self.staged + self.unstaged + self.untracked + self.unmerged
 
     @property
     def halted(self) -> bool:
-        """Whether an operation or a conflict is waiting on the user here."""
+        """Whether an operation is in progress or a path is unmerged here."""
         return self.operation != NO_OPERATION or self.unmerged > 0
 
     @property
@@ -154,8 +156,8 @@ class RepoState:
     def row_label(self) -> str:
         """The name as a table cell: a worktree is indented under its repo.
 
-        Every order paints a repo and its worktrees as one block, so the repo
-        name is on the row above and this one carries the worktree directory.
+        Every order renders a family together, so the repo name is on the row
+        above and this one shows the worktree directory.
         """
         if self.main_git_dir is None:
             return self.name
@@ -185,8 +187,8 @@ class Snapshot:
 class StashDepth:
     """How many stash entries were counted, and whether counting stopped early.
 
-    ``capped`` means the stash is deeper than :data:`STASH_CAP`, so ``count``
-    is that cap rather than the real depth.
+    ``capped`` means the stash has more than :data:`STASH_CAP` entries, so
+    ``count`` is that cap rather than the real number of stash entries.
     """
 
     count: int
@@ -196,7 +198,7 @@ class StashDepth:
 def run_git(root: Path, args: Sequence[str]) -> str | None:
     """Run one git command in ``root``; return stdout, or None on any failure.
 
-    ``--no-optional-locks`` is load-bearing: without it a poll refreshes and
+    ``--no-optional-locks`` is required: without it a poll refreshes and
     rewrites ``.git/index``, taking ``index.lock`` and racing whatever git
     command the user is running in that repo.
     """
@@ -216,9 +218,9 @@ def run_git(root: Path, args: Sequence[str]) -> str | None:
 
 
 class Poller:
-    """Polls repos on every tick, except dormant ones outside their window.
+    """Polls every repo, except dormant ones still inside their dormant interval.
 
-    Holds the last reading and last poll time per repo, so a skipped dormant
+    Stores the last reading and last poll time per repo, so a skipped dormant
     repo still has a row and the caller can tell how old it is.
     """
 
@@ -239,7 +241,7 @@ class Poller:
         """Return True when ``repo`` should be polled at ``now``.
 
         A non-dormant repo is always due. A dormant one is due when it has
-        never been polled or its last reading is older than the interval.
+        never been polled or its last reading is older than the dormant interval.
         """
         if not repo.dormant:
             return True
@@ -255,8 +257,8 @@ class Poller:
     ) -> list[RepoState]:
         """Poll every due repo and return a state for each of ``repos``, in order.
 
-        ``force`` polls dormant repos too — what the dashboard's refresh-all
-        binding calls.
+        ``force`` polls dormant repos too — what the dashboard's ``R`` binding
+        calls.
         """
         moment = time.time() if now is None else now
         self._forget_absent(repos)
@@ -327,7 +329,7 @@ class Poller:
         """Return HEAD's subject and commit time, or (None, None).
 
         A repo with no commits yet has no HEAD, which is a failure of the git
-        call rather than an error worth surfacing.
+        call rather than an error worth showing.
         """
         out = self._runner(root, _HEAD_ARGS)
         if not out:
@@ -342,10 +344,10 @@ class Poller:
             return subject or None, None
 
     def _forget_absent(self, repos: Sequence[Repo]) -> None:
-        """Drop cached readings for repos no longer in the watch list."""
-        live = {repo.path for repo in repos}
+        """Drop cached readings for repos no longer in the repo list."""
+        listed_paths = {repo.path for repo in repos}
         for cache in (self._states, self._last_polled):
-            for path in [key for key in cache if key not in live]:
+            for path in [key for key in cache if key not in listed_paths]:
                 del cache[path]
 
 
@@ -423,7 +425,7 @@ def parse_porcelain_v2(text: str, *, cap: int = STATUS_CAP) -> Snapshot:
 
 
 def read_operation(git_directory: Path) -> str:
-    """Return the operation halted in ``git_directory``, or :data:`NO_OPERATION`.
+    """Return the operation in progress in ``git_directory``, or :data:`NO_OPERATION`.
 
     A handful of ``exists`` calls rather than a git call, because this runs per
     repo on the 2s poll and a subprocess there would cost more than the whole
@@ -442,7 +444,7 @@ def count_stashes(git_directory: Path, *, cap: int = STASH_CAP) -> StashDepth:
     passes the common git directory rather than the worktree's own.
 
     At most ``cap`` entries are counted, and only that many lines are read off
-    disk; a deeper stash comes back capped.
+    disk; a stash with more entries comes back capped.
     """
     try:
         with (git_directory / _STASH_LOG).open(
@@ -459,9 +461,9 @@ def count_stashes(git_directory: Path, *, cap: int = STASH_CAP) -> StashDepth:
 def state_parts(state: RepoState) -> list[str]:
     """Return the state cell's parts, in the order they need attention.
 
-    The halted operation leads: a repo stopped mid-rebase has to be finished
-    before the size of its diff is worth reading. The stash trails, because it
-    is work the user put down on purpose.
+    The operation in progress is shown first: a repo with a rebase in progress
+    has to be finished before the size of its diff is worth reading. The stash
+    trails, because it is work the user put down on purpose.
 
     A count the read stopped short of gets a trailing ``+``, so ``M5000+``
     reads as at least that many rather than as an exact count.
@@ -499,7 +501,7 @@ def _entry_path(line: str) -> str:
 
 
 def unquote_path(field: str) -> str:
-    r"""Undo git's C-style quoting of a path holding unusual bytes.
+    r"""Undo git's C-style quoting of a path containing unusual bytes.
 
     ``core.quotePath`` is on by default, so ``æ.txt`` arrives as
     ``"\303\246.txt"``. The octal escapes decode to latin-1 code points, whose

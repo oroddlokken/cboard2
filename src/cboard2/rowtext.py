@@ -1,7 +1,7 @@
 """Row-cell text, as plain strings, for both surfaces.
 
 Textual-free on purpose: :mod:`cboard2.cli` calls these on the ``ls`` and
-``busy`` path, which must not pay the ~0.2s Textual import (see
+``busy`` path, which must not spend ~0.2s importing Textual (see
 :mod:`cboard2.app`). :mod:`cboard2.tui` wraps each string in a styled
 :class:`rich.text.Text`.
 """
@@ -54,9 +54,9 @@ def head_text(row: Row) -> str:
 
 
 def state_text(row: Row) -> str:
-    """Return the halted operation, the dirty counts and the stash depth.
+    """Return the operation in progress, the dirty counts and the stash entry count.
 
-    The counts are ``U`` conflicted, ``S`` staged, ``M`` unstaged and ``?``
+    The counts are ``U`` unmerged, ``S`` staged, ``M`` unstaged and ``?``
     untracked.
     """
     return " ".join(state_parts(row.state)) or "clean"
@@ -76,10 +76,10 @@ def ahead_behind_text(row: Row) -> str:
 
 
 def remote_text(row: Row) -> str:
-    """Return which branch has commits on the origin this clone has not pulled.
+    """Return which branch is behind its branch on origin.
 
     The checked-out branch is reported ahead of the default branch, because it
-    is the one the user is standing on, and a merged pull request on it
+    is the one the user has checked out, and a merged pull request on it
     outranks both behind markers. ``?`` and ``—`` are different answers: the
     first means no remote read covered this repo, the second that it is
     current.
@@ -89,7 +89,7 @@ def remote_text(row: Row) -> str:
         return f"PR #{remote.branch_merged_pr.number} merged"
     if remote.behind_branch:
         return f"behind {ORIGIN}/{remote.branch_remote}"
-    if not remote.default_known:
+    if not remote.default_answered:
         return "?"
     if remote.behind_default:
         return f"behind {remote.default_branch}"
@@ -97,13 +97,13 @@ def remote_text(row: Row) -> str:
 
 
 def pr_text(row: Row, worst: str) -> str:
-    """Return the user's own open PRs and how many wait on their review.
+    """Return the counts of the user's open and review-requested pull requests.
 
     The two are separate counts because they ask for different work: one is
-    theirs to land, the other is somebody else's to unblock.
+    theirs to get merged, the other is somebody else's to unblock.
     """
     remote = row.remote
-    if not (remote.prs_known or remote.review_prs_known):
+    if not (remote.prs_answered or remote.review_prs_answered):
         return "?"
     parts = [part for part in (own_pr_text(row, worst), review_pr_text(row)) if part]
     return "  ".join(parts) or "—"
@@ -128,6 +128,6 @@ def own_pr_text(row: Row, worst: str) -> str:
 
 
 def review_pr_text(row: Row) -> str:
-    """Return how many PRs are waiting on the user's review here."""
+    """Return the number of review-requested pull requests in this repo."""
     count = len(row.remote.review_prs)
     return f"{count} to review" if count else ""

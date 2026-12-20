@@ -26,9 +26,10 @@ lint-all:
     just lint-pyright
 
 # find dead code with vulture
-# Textual dispatches by name: an action_* method is reached through a Binding
+# Textual dispatches by name: an action_* method is called through a Binding
 # string, an on_* handler through an event class, and BINDINGS/CSS/TITLE/
-# AUTO_FOCUS are read by the framework. Vulture sees none of that.
+# AUTO_FOCUS are read by the framework. Vulture's static analysis
+# finds none of those uses.
 vulture:
     uv run vulture src tests vulture_whitelist.py \
       --ignore-names 'action_*,on_*,watch_*,validate_*,compose,BINDINGS,CSS,TITLE,AUTO_FOCUS,cursor_type,sub_title'
@@ -45,12 +46,12 @@ test-changed:
 test-all:
     COVERAGE_CORE=sysmon uv run pytest --timeout 60 -n 8 tests --cov-report=html --cov=src/cboard2
 
-# fail a source distribution that grew or picked up an unexpected entry
+# fail a source distribution (sdist) that grew or picked up an unexpected entry
 check-sdist:
     #!/usr/bin/env bash
     set -euo pipefail
-    # Built into a temp dir rather than dist/, which holds artifacts from
-    # earlier builds that would make the tarball ambiguous.
+    # Built into a temp dir rather than dist/, which contains artifacts from
+    # earlier builds that would make the sdist ambiguous.
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
     uv build --sdist --out-dir "$out" -q

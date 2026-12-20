@@ -21,7 +21,7 @@ Keep them separate — the user may want the findings recorded without starting 
 
 ### Closing issues
 
-Wait for explicit user approval before closing any issue. `dcat reopen` exists, but reopening loses the workflow state the issue carried, so a premature close costs more than the extra turn.
+Wait for explicit user approval before closing any issue. `dcat reopen` exists, but reopening loses the workflow state the issue had, so a premature close costs more than the extra turn.
 
 1. Set status to `in_review`: `dcat update --status in_review $issueId`
 2. Tell the user the issue is ready for testing
@@ -31,3 +31,31 @@ Wait for explicit user approval before closing any issue. `dcat reopen` exists, 
 ## Releasing
 
 `docs/releasing.md` covers `just release-prep`, the step past which a release cannot be undone, and the Homebrew formula. Read it before running any release command.
+
+## Writing prose
+
+Applies to the README, AGENTS.md, CHANGELOG entries, docstrings, comments,
+help text, printed and logged messages, TUI labels, and dcat issues.
+
+Test each verb whose subject is a system, a file, a repo or a number: picture
+the subject physically doing it. If it cannot, write the verb that names what
+happens.
+
+- Write is / are / has / contains, not "holds", "carries", "sits",
+  "serves as", "represents".
+- "lands" -> is written / is shown / is fetched; "lives in" -> is in;
+  "surfaces" -> appears / is shown; "feeds" -> is passed to; "wins" /
+  "beats" -> is preferred over / is sorted first.
+- "silently" / "quietly" -> say what is or is not printed, logged or shown.
+- "load-bearing", "blast radius", "seam", "gated" -> name the reason or the
+  files and settings affected.
+
+Use the accepted term of the field first (git: a repo is fetched, a branch is
+ahead of or behind its upstream, the index is locked; GitHub and `gh`: a pull
+request is open, merged or closed; the terminal and Textual: a widget is
+mounted, a row is rendered, a key is bound), then a vendor's documented term,
+and a word of our own only where neither exists. Use one term for each thing
+and one verb for each action, repeated exactly.
+
+`tests/test_prose_verbs.py` fails on the banned words. Add a literal use to its
+allowlist with the reason, rather than rewording around the test.

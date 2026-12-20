@@ -5,19 +5,21 @@ machine that has no dotfiles. Every git call here writes to the repo, which is
 why it is the only module in cboard2 that does: the rest only reads.
 
 The default branch is asked for in three ways, because no single one is
-reliable. GitHub's answer is best and cboard2 usually holds it already.
+reliable. GitHub's answer is best and cboard2 usually has it already from the last
+remote read.
 ``refs/remotes/origin/HEAD`` is next, but it is written once at clone time and
 never refreshed, so a renamed default branch leaves it pointing at a ref that
 is gone — hence the repair step. ``main`` and ``master`` are the last resort.
 
 A caller passing ``move=False`` gets the second path: where the default branch
 is not the one checked out, ``git fetch origin main:main`` moves that ref alone
-and HEAD stays where the user left it. The dashboard's ``A`` takes it, because
+and HEAD stays where the user left it. The dashboard's ``A`` uses it, because
 one keypress there covers every visible repo.
 
 One :func:`pull_default` waits at most 420s: a 60s fetch, then a 180s checkout
 and a 180s pull. The refspec fetch waits 60s. The other calls read local refs
-and answer in milliseconds. Callers pass ``on_step`` to hear which is running.
+and answer in milliseconds. Callers pass ``on_step`` to be told which step is
+running.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ FETCH_TIMEOUT = 60.0
 """Seconds the fetch gets, ahead of the rest.
 
 The fetch is the step that waits on a host, and it is the first of three, so a
-near-hanging origin used to burn the full :data:`PULL_TIMEOUT` before the user
+near-hanging origin used to use up the full :data:`PULL_TIMEOUT` before the user
 saw anything at all.
 """
 
@@ -57,7 +59,10 @@ ORIGIN = "origin"
 """The remote every fetch here names. cboard2 reads no other."""
 
 _PULL_ENV = {"GIT_TERMINAL_PROMPT": "0"}
-"""Keeps a fetch that wants credentials from hanging the worker forever."""
+"""Makes a fetch that needs credentials fail instead of prompting.
+
+Otherwise the prompt would hang the worker forever.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,13 +127,14 @@ def pull_default(
     ``default_branch`` is GitHub's answer where cboard2 has one, which skips
     the guessing entirely.
 
-    ``move`` False leaves the checkout alone: a repo standing on another branch
-    gets its default branch fast-forwarded through a refspec instead. The
-    dashboard's ``A`` pulls a screenful of repos on one keypress, and the
-    branch a user is standing on is often one with an open pull request.
+    ``move`` False leaves the checkout alone: in a repo with another branch
+    checked out, the default branch is fast-forwarded through a refspec
+    instead. The dashboard's ``A`` pulls a screenful of repos on one keypress,
+    and the branch a user has checked out is often one with an open pull
+    request.
 
     ``on_step`` is handed each step's name as it starts, so a caller waiting
-    minutes on a slow origin can say which of the three is holding.
+    minutes on a slow origin can say which of the three is still running.
     """
     if not runner(root, ("rev-parse", "--git-dir")).ok:
         return Outcome(ok=False, message="not a git repository")
@@ -174,7 +180,7 @@ def _fast_forward(
     complaint rather than having its branch rewritten.
 
     Git also refuses it when any other worktree of the repo has the branch
-    checked out. That worktree is a row of its own on the board and pulls the
+    checked out. That worktree is a row of its own on the dashboard and pulls the
     branch itself, so this one says so and skips the fetch.
     """
     branch = default_branch or find_default_branch(root, runner)
@@ -184,11 +190,11 @@ def _fast_forward(
     if current.ok and current.out.strip() == branch:
         return None
 
-    holder = _worktree_holding(root, branch, runner)
-    if holder is not None:
+    worktree = _checked_out_in(root, branch, runner)
+    if worktree is not None:
         return Outcome(
             ok=True,
-            message=f"{branch} is checked out in {holder.name}, pulled from there",
+            message=f"{branch} is checked out in {worktree.name}, skipped here",
             branch=branch,
         )
 
@@ -210,7 +216,7 @@ def _fast_forward(
     )
 
 
-def _worktree_holding(root: Path, branch: str, runner: StepRunner) -> Path | None:
+def _checked_out_in(root: Path, branch: str, runner: StepRunner) -> Path | None:
     """Return the worktree that has ``branch`` checked out, or None.
 
     Called after the checkout here is known not to be ``branch``, so any
@@ -230,7 +236,7 @@ def _worktree_holding(root: Path, branch: str, runner: StepRunner) -> Path | Non
 
 
 def _arrived(root: Path, branch: str, before: str | None, runner: StepRunner) -> str:
-    """Say how far ``branch`` moved, counted from the sha it stood on."""
+    """Say how far ``branch`` moved, counted from the sha it pointed to."""
     after = _ref_sha(root, branch, runner)
     if after is None or after == before:
         return f"{branch} already up to date"
@@ -323,12 +329,12 @@ def _pull(
     runner: StepRunner,
     on_step: StepReport,
 ) -> Outcome:
-    """Pull ``branch``, rebasing only when the tree is clean.
+    """Pull ``branch``, rebasing only when the working tree is clean.
 
-    A rebase needs a clean tree; a fast-forward does not, and only fails when
-    the incoming commits touch a file that is modified locally. So a dirty tree
-    takes the weaker pull and keeps its changes, rather than the pull refusing
-    to run at all.
+    A rebase needs a clean working tree; a fast-forward does not, and only
+    fails when the incoming commits touch a file that has uncommitted changes.
+    So a dirty working tree gets the weaker pull and keeps its changes, rather
+    than the pull refusing to run at all.
     """
     before = _head_sha(root, runner)
     clean = runner(root, ("diff", "--quiet", "HEAD")).ok
@@ -360,7 +366,11 @@ def _summary(
     The last line git prints after a real rebase is a diffstat entry, which
     tells the user nothing about what they just pulled.
     """
-    note = "" if clean else ", fast-forward only because the tree has changes"
+    note = (
+        ""
+        if clean
+        else ", fast-forward only because the working tree has uncommitted changes"
+    )
     if before is None or after is None or before == after:
         return f"already up to date{note}"
 

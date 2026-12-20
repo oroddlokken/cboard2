@@ -4,10 +4,11 @@
 
 ### Fixed
 
-- **`A` no longer walks a screenful of repos off the branch they are standing on.** The behind marker is about the default branch, not about the checkout, so `A` reached repos sitting on a feature branch with an open pull request and checked them out onto `main`. Where the default branch is not the one checked out, `A` now runs `git fetch origin main:main`: the local `main` moves, HEAD and the working tree stay. Git refuses that refspec when the update is not a fast-forward, so a diverged `main` reports the refusal instead of being rewritten. `P` is unchanged — it names one repo the user picked, and checking it out is what they asked for.
+- **`A` no longer checks out the default branch in repos that have another branch checked out.** The behind marker is about the default branch, not about the checked-out branch, so `A` also pulled repos that had a feature branch with an open pull request checked out, and checked out `main` in them. Where the default branch is not the one checked out, `A` now runs `git fetch origin main:main`: the local `main` moves, HEAD and the working tree stay. Git rejects that refspec update when it is not a fast-forward, so when `main` has diverged, `A` shows git's rejection and `main` is not rewritten. `P` is unchanged — it names one repo the user picked, and checking it out is what they asked for.
 
 ### Changed
 
+- **`cboard json` renames five keys in each row's `remote` object.** `default_known`, `branch_known`, `prs_known` and `review_prs_known` are now `default_answered`, `branch_answered`, `prs_answered` and `review_prs_answered`, and `branch_remote` is now `origin_branch`: it contains the name of the checked-out branch on origin, not the name of a remote. The values are unchanged. The remote cache file is now version 6 and uses the new key names, so a cache written by an earlier version is discarded on load and the next remote read rewrites it.
 - **The Homebrew formula runs on `python@3.14`, the interpreter `dogcat` already uses.** With `python@3.13` and `python@3.14` both installed, each patch release of either left its unbottled dependents outdated, and `brew upgrade` skipped them with a warning. One interpreter means one `brew reinstall` after a bump covers all three tools. `requires-python` stays `>=3.13`.
 
 ### Development

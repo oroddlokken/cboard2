@@ -153,7 +153,8 @@ def test_a_dirty_tree_pulls_fast_forward_only_and_says_so(tmp_path: Path) -> Non
     assert git.ran("pull", "--ff-only")
     assert git.ran("pull", "--rebase") is False
     assert outcome.message == (
-        "already up to date, fast-forward only because the tree has changes"
+        "already up to date, fast-forward only because the working tree has"
+        " uncommitted changes"
     )
 
 
@@ -231,7 +232,7 @@ def test_a_repo_without_origin_head_falls_back_to_the_candidates(
     assert outcome.ok is True
 
 
-def test_a_candidate_known_only_on_the_remote_still_counts(tmp_path: Path) -> None:
+def test_a_candidate_only_on_the_remote_still_counts(tmp_path: Path) -> None:
     git = FakeGit(
         {
             ("rev-parse", "--git-dir"): _out(".git"),
@@ -300,7 +301,7 @@ def test_a_failed_checkout_stops_before_the_pull(tmp_path: Path) -> None:
     assert git.ran("pull") is False
 
 
-def test_a_failed_pull_carries_gits_reason(tmp_path: Path) -> None:
+def test_a_failed_pull_message_contains_gits_reason(tmp_path: Path) -> None:
     git = FakeGit(
         {**_answers(), ("pull", "--rebase"): _err("fatal: refusing to merge")},
     )
@@ -473,7 +474,7 @@ def test_the_fetch_gets_a_shorter_timeout_than_the_steps_after_it(
 
 
 def _cloned(tmp_path: Path) -> tuple[Path, Path]:
-    """Return an origin repo holding two commits and a clone one commit behind."""
+    """Return an origin repo with two commits and a clone one commit behind."""
     origin = tmp_path / "origin"
     origin.mkdir()
     git(origin, "init", "-b", "main", "-q")
@@ -493,7 +494,7 @@ def _cloned(tmp_path: Path) -> tuple[Path, Path]:
 def test_move_false_fast_forwards_main_without_leaving_the_feature_branch(
     tmp_path: Path,
 ) -> None:
-    """The board's ``A`` covers a screenful of repos, so it moves no checkout."""
+    """The dashboard's ``A`` covers a screenful of repos, so it moves no checkout."""
     _origin, clone = _cloned(tmp_path)
     git(clone, "checkout", "-qb", "feat/x")
     before = git(clone, "rev-parse", "main").strip()
@@ -547,7 +548,7 @@ def test_move_false_reports_a_diverged_default_branch_and_writes_nothing(
     assert git(clone, "symbolic-ref", "--short", "HEAD").strip() == "feat/x"
 
 
-def test_move_false_leaves_main_to_the_worktree_that_holds_it(
+def test_move_false_leaves_main_to_the_worktree_that_has_it_checked_out(
     tmp_path: Path,
 ) -> None:
     """Git refuses the refspec while a sibling worktree is on the branch.
@@ -565,7 +566,7 @@ def test_move_false_leaves_main_to_the_worktree_that_holds_it(
 
     assert outcome.ok is True
     assert outcome.branch == "main"
-    assert outcome.message == "main is checked out in side, pulled from there"
+    assert outcome.message == "main is checked out in side, skipped here"
     assert git(clone, "rev-parse", "main").strip() == before
 
     sibling = pull_default(side, default_branch="main", move=False)
@@ -578,7 +579,7 @@ def test_move_false_leaves_main_to_the_worktree_that_holds_it(
     )
 
 
-def test_move_false_skips_the_fetch_when_a_worktree_holds_the_branch(
+def test_move_false_skips_the_fetch_when_the_branch_is_checked_out_in_a_worktree(
     tmp_path: Path,
 ) -> None:
     listing = (
@@ -596,7 +597,7 @@ def test_move_false_skips_the_fetch_when_a_worktree_holds_the_branch(
     outcome = pull_default(tmp_path, default_branch="main", move=False, runner=fake)
 
     assert outcome.ok is True
-    assert outcome.message == "main is checked out in repo-main, pulled from there"
+    assert outcome.message == "main is checked out in repo-main, skipped here"
     assert not fake.ran("fetch")
 
 

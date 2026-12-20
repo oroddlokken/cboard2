@@ -1,7 +1,7 @@
 """Rewrite the ``dormant`` key in config.toml, leaving the rest of the file alone.
 
 The standard library reads TOML and cannot write it, and a config file people
-hand-edit carries comments explaining each key. Regenerating the file from a
+hand-edit contains comments explaining each key. Regenerating the file from a
 parsed :class:`~cboard2.config.Config` would delete those comments, so only
 the bytes of one key's value are replaced.
 """
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 _KEY = "dormant"
 
 _ABSENT_BLOCK = """
-# Repos polled once per dormant_interval instead of once per tick. They still
+# Repos polled once per dormant_interval instead of every 2 seconds. They still
 # get a row; shift+R in the dashboard polls them now.
 """
 """Comment written above the key when the file has no ``dormant`` at all."""
@@ -85,7 +85,7 @@ def render(dormant: Sequence[Path]) -> str:
 
 
 def display(path: Path) -> str:
-    """Return ``path`` written relative to home when it sits under it.
+    """Return ``path`` written relative to home when it is under it.
 
     Keeps the file readable next to the hand-written ``~/git`` entries, rather
     than expanding every line to an absolute path.
