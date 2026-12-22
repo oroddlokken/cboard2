@@ -1,4 +1,14 @@
 {
-  "marked_at": "2026-12-20T18:27:27+00:00",
-  "sha": "cff1c82052615f2d7fea43c6ced5e730c46ffd8e"
+  "baselines": {
+    "comment-cop": {
+      "baseline_run": true,
+      "marked_at": "2026-12-22T21:40:36+00:00",
+      "sha": "9dfa02a213dde2b1a21d63bbb1494b3e80ade3aa"
+    },
+    "prose-baseline": {
+      "baseline_run": true,
+      "marked_at": "2026-12-20T18:27:27+00:00",
+      "sha": "cff1c82052615f2d7fea43c6ced5e730c46ffd8e"
+    }
+  }
 }
