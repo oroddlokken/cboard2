@@ -1,9 +1,7 @@
 """Tests for ``scripts/check-sdist`` against synthetic tarballs.
 
-The cases are the two ways the sdist goes wrong: an included directory the
-include-list was added to keep out, and an sdist past its ceiling. Building a
-real sdist would cost seconds per case and pin the test to hatchling's
-behaviour rather than the script's, so each tarball is assembled by hand.
+Building a real sdist would cost seconds per case and pin the test to
+hatchling's behaviour rather than the script's.
 """
 
 from __future__ import annotations
@@ -19,7 +17,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check-sdist"
 ROOT = "cboard2-1.2.3"
 
 # Mirrors the sdist hatchling produces: the include-list's own paths plus the
-# three files hatchling adds unasked.
+# files hatchling adds unasked.
 CLEAN_MEMBERS = (
     ".gitignore",
     "CHANGELOG.md",
@@ -49,7 +47,6 @@ def _make_tarball(
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
-    """Run check-sdist and capture both streams."""
     return subprocess.run(  # noqa: S603
         ["bash", str(SCRIPT), *args],  # noqa: S607
         capture_output=True,
@@ -85,7 +82,7 @@ class TestRejects:
     """Tarballs that contain what the include-list exists to keep out."""
 
     def test_swept_in_issue_store_fails(self, tmp_path: Path) -> None:
-        """.dogcats shipped in 0.1.0 at 839 KiB, which is what started this."""
+        """.dogcats shipped in 0.1.0 at 839 kB, which is what started this."""
         path = _make_tarball(
             tmp_path / f"{ROOT}.tar.gz",
             (*CLEAN_MEMBERS, ".dogcats/issues.jsonl"),
@@ -105,7 +102,7 @@ class TestRejects:
         assert "assets" in result.stderr
 
     def test_oversized_tarball_fails(self, tmp_path: Path) -> None:
-        """Size is the first check, so it fails before the entry check runs."""
+        """Size is checked before the entries, so an oversized sdist fails on size."""
         path = _make_tarball(tmp_path / f"{ROOT}.tar.gz")
         result = _run("--max-bytes", "10", str(path))
         assert result.returncode != 0
@@ -132,7 +129,6 @@ class TestDistDiscovery:
     """The no-argument form, which resolves dist/*.tar.gz itself."""
 
     def _run_in(self, cwd: Path) -> subprocess.CompletedProcess[str]:
-        """Run check-sdist with no argument from ``cwd``."""
         return subprocess.run(  # noqa: S603
             ["bash", str(SCRIPT)],  # noqa: S607
             cwd=cwd,

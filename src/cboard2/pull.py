@@ -1,25 +1,24 @@
 """Check out a repo's default branch and pull, as the dashboard's ``P`` key does.
 
-This is the user's ``gmp`` script in Python, so cboard2 does the same thing on a
-machine that has no dotfiles. Every git call here writes to the repo, which is
-why it is the only module in cboard2 that does: the rest only reads.
+This is the only module in cboard2 that writes to a repo.
 
-The default branch is asked for in three ways, because no single one is
-reliable. GitHub's answer is best and cboard2 usually has it already from the last
-remote read.
-``refs/remotes/origin/HEAD`` is next, but it is written once at clone time and
-never refreshed, so a renamed default branch leaves it pointing at a ref that
-is gone — hence the repair step. ``main`` and ``master`` are the last resort.
+The default branch is the first of these that names one:
 
-A caller passing ``move=False`` gets the second path: where the default branch
-is not the one checked out, ``git fetch origin main:main`` moves that ref alone
-and HEAD stays where the user left it. The dashboard's ``A`` uses it, because
-one keypress there covers every visible repo.
+1. The origin's answer from the last remote read.
+2. ``refs/remotes/origin/HEAD``. It is written once at clone time and never
+   refreshed, so a renamed default branch leaves it pointing at a ref that is gone;
+   it is then repaired once.
+3. ``main``, then ``master``.
 
-One :func:`pull_default` waits at most 420s: a 60s fetch, then a 180s checkout
-and a 180s pull. The refspec fetch waits 60s. The other calls read local refs
-and answer in milliseconds. Callers pass ``on_step`` to be told which step is
-running.
+A caller passing ``move=False`` keeps the checkout: where another branch is checked
+out, ``git fetch origin main:main`` fast-forwards the default branch and HEAD stays
+where the user left it. The dashboard's ``A`` uses it, because one keypress there
+covers every visible repo.
+
+A fetch waits at most :data:`FETCH_TIMEOUT`. The checkout, the pull and the repair of
+``origin/HEAD``, which asks the origin, wait at most :data:`PULL_TIMEOUT` each. The
+other calls read the local repo and answer in milliseconds. Callers pass ``on_step``
+to be told which step is running.
 """
 
 from __future__ import annotations
@@ -39,21 +38,20 @@ if TYPE_CHECKING:
     """Called with the name of the step about to run, on the calling thread."""
 
 PULL_TIMEOUT = 180.0
-"""Seconds a single git call gets. A fetch is not a five-second operation."""
+"""Seconds a git call gets when :data:`_STEP_TIMEOUTS` names no other timeout."""
 
 FETCH_TIMEOUT = 60.0
-"""Seconds the fetch gets, ahead of the rest.
+"""Seconds a fetch gets.
 
-The fetch is the step that waits on a host, and it is the first of three, so a
-near-hanging origin used to use up the full :data:`PULL_TIMEOUT` before the user
-saw anything at all.
+Shorter than :data:`PULL_TIMEOUT` because the fetch runs first and waits on a host: a
+near-hanging origin fails here instead of after the full :data:`PULL_TIMEOUT`.
 """
 
 _STEP_TIMEOUTS = MappingProxyType({"fetch": FETCH_TIMEOUT})
 """Git subcommands that get something other than :data:`PULL_TIMEOUT`."""
 
 CANDIDATE_BRANCHES = ("main", "master")
-"""Tried in order when neither GitHub nor ``origin/HEAD`` names the branch."""
+"""Tried in order when neither the origin nor ``origin/HEAD`` names the branch."""
 
 ORIGIN = "origin"
 """The remote every fetch here names. cboard2 reads no other."""
@@ -61,7 +59,7 @@ ORIGIN = "origin"
 _PULL_ENV = {"GIT_TERMINAL_PROMPT": "0"}
 """Makes a fetch that needs credentials fail instead of prompting.
 
-Otherwise the prompt would hang the worker forever.
+Otherwise the prompt would block the worker until the call's timeout.
 """
 
 
@@ -85,7 +83,11 @@ class Step:
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
-    """What the pull did, in a form the dashboard can put in a notification."""
+    """What the pull did, in a form the dashboard can put in a notification.
+
+    ``branch`` is the default branch, or None when the pull failed before finding
+    it.
+    """
 
     ok: bool
     message: str
@@ -93,7 +95,10 @@ class Outcome:
 
 
 def run_step(root: Path, args: Sequence[str]) -> Step:
-    """Run one git command in ``root``, keeping its exit code and both streams."""
+    """Run one git command in ``root``, keeping its exit code and both streams.
+
+    A timeout or a git that cannot run returns a failed step instead of raising.
+    """
     try:
         result = subprocess.run(  # noqa: S603
             ["git", "-C", str(root), *args],  # noqa: S607
@@ -124,17 +129,18 @@ def pull_default(
 ) -> Outcome:
     """Fetch, move to the default branch and pull, stopping at the first failure.
 
-    ``default_branch`` is GitHub's answer where cboard2 has one, which skips
-    the guessing entirely.
+    ``default_branch`` is the origin's answer where cboard2 has one; None looks the
+    branch up locally.
 
-    ``move`` False leaves the checkout alone: in a repo with another branch
-    checked out, the default branch is fast-forwarded through a refspec
-    instead. The dashboard's ``A`` pulls a screenful of repos on one keypress,
-    and the branch a user has checked out is often one with an open pull
-    request.
+    ``move`` False keeps the checkout: in a repo with another branch checked out,
+    the default branch is fast-forwarded through a refspec instead.
 
-    ``on_step`` is handed each step's name as it starts, so a caller waiting
-    minutes on a slow origin can say which of the three is still running.
+    ``on_step`` is called with each step's name as it starts, so a caller waiting
+    minutes on a slow origin can say which one is still running.
+
+    Returns an :class:`Outcome` whose ``ok`` is False when a git call fails, rather
+    than raising. A working tree with uncommitted changes gets a fast-forward pull,
+    and a clean one a rebase.
     """
     if not runner(root, ("rev-parse", "--git-dir")).ok:
         return Outcome(ok=False, message="not a git repository")
@@ -174,7 +180,7 @@ def _fast_forward(
     None means this repo needs the checkout-and-pull path after all: the
     default branch is the one checked out, or nothing here names it.
 
-    ``git fetch origin main:main`` writes that one ref and touches neither HEAD
+    ``git fetch origin main:main`` writes the local branch and touches neither HEAD
     nor the working tree. Git refuses the refspec when the update is not a
     fast-forward, so a repo that cannot take the update reports git's own
     complaint rather than having its branch rewritten.
@@ -256,7 +262,12 @@ def _ref_sha(root: Path, branch: str, runner: StepRunner) -> str | None:
 
 
 def find_default_branch(root: Path, runner: StepRunner) -> str | None:
-    """Name the default branch from ``origin/HEAD``, then from the candidates."""
+    """Name the default branch from ``origin/HEAD``, then from the candidates.
+
+    Returns None when none of them exists. Where ``origin/HEAD`` points to a missing
+    ref, this runs ``git remote set-head origin --auto``, which asks the origin and
+    rewrites ``origin/HEAD``.
+    """
     named = _origin_head(root, runner)
     if named is not None:
         return named
@@ -297,7 +308,6 @@ def _symbolic_origin_head(root: Path, runner: StepRunner) -> str | None:
 
 
 def _has_ref(root: Path, ref: str, runner: StepRunner) -> bool:
-    """Return True when ``ref`` exists in this repo."""
     return runner(root, ("show-ref", "--verify", "--quiet", ref)).ok
 
 
@@ -331,12 +341,13 @@ def _pull(
 ) -> Outcome:
     """Pull ``branch``, rebasing only when the working tree is clean.
 
-    A rebase needs a clean working tree; a fast-forward does not, and only
-    fails when the incoming commits touch a file that has uncommitted changes.
-    So a dirty working tree gets the weaker pull and keeps its changes, rather
-    than the pull refusing to run at all.
+    A rebase needs a clean working tree; a fast-forward does not, and fails only
+    when the branch has commits of its own or the incoming commits touch a file that
+    has uncommitted changes. So a dirty working tree gets the weaker pull and keeps
+    its changes, rather than the pull refusing to run at all.
     """
     before = _head_sha(root, runner)
+    # Not `git status`: it also lists untracked files, which do not stop a rebase.
     clean = runner(root, ("diff", "--quiet", "HEAD")).ok
     args = ("pull", "--rebase") if clean else ("pull", "--ff-only")
     on_step(f"pulling {branch}")
@@ -394,6 +405,5 @@ def _reason(prefix: str, step: Step) -> str:
 
 
 def _first_line(step: Step) -> str:
-    """Return the first line git wrote, or the empty string."""
     lines = step.text.splitlines()
     return lines[0] if lines else ""

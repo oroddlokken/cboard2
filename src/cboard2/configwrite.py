@@ -39,6 +39,10 @@ def write_dormant(config_file: Path, dormant: Sequence[Path]) -> None:
     Creates the file when it does not exist, and appends the key when the file
     exists without it. The write goes through a temp file in the same directory
     so an interrupted write cannot truncate a config someone hand-wrote.
+
+    Raises :class:`~cboard2.config.ConfigError` when the existing value is not an
+    array or its array is not closed, and :class:`OSError` when the file cannot be
+    read or written.
     """
     try:
         text = config_file.read_text(encoding="utf-8")

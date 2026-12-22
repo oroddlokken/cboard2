@@ -1,20 +1,14 @@
 """Find the repos cboard2 watches by walking the configured roots.
 
-There is no hook and no registration step: a repo appears on the dashboard
-because it is on disk under a root. Walking ``~`` to depth 4 finds 109 repos in
-0.3s on the author's machine, so the walk is the source of truth and the cache
-below is only a way to skip repeating it.
-
-:func:`save_repos` writes the last walk's result to a file and
-:func:`load_repos` reads it back, so another process can reuse it. A one-shot
-``cboard ls`` runs once per shell prompt and would otherwise run the walk every
-time. The stored repo list is keyed by the config that produced it and
-expires, so a newly cloned or deleted repo is still found.
+The walk is the source of truth, because it is cheap: 0.3s for ``~`` to depth 4 with
+109 repos, measured on the author's machine. :func:`save_repos` stores the result
+and :func:`load_repos` reads it back, because a one-shot ``cboard ls`` runs once per
+shell prompt. The stored list is keyed by the config that produced it and expires,
+so a newly cloned or deleted repo is still found.
 
 A linked worktree gets its own row: it has its own HEAD, branch and dirty tree.
-It has the git directory of the repo it belongs to, so the row can name
-that repo and callers can ask about shared refs once per repo instead of once
-per worktree.
+:attr:`Repo.family` names the git directory it shares with its repo, so callers can
+ask about shared refs once per repo instead of once per worktree.
 """
 
 from __future__ import annotations
@@ -65,9 +59,10 @@ class Repo:
 def discover(config: Config) -> list[Repo]:
     """Return every repo under the configured roots, sorted by path.
 
-    A path reached through two overlapping roots is returned once. Unless
-    ``worktrees`` is off, each repo's linked worktrees are added too, including
-    the ones kept inside the repo where the walk would never reach them.
+    A path reached through two overlapping roots is returned once. A root that does
+    not exist adds nothing. Unless ``worktrees`` is off, each repo's linked
+    worktrees are added too, including the ones kept inside the repo where the walk
+    would never reach them.
     """
     dormant = frozenset(config.dormant)
     found: dict[Path, Repo] = {}
@@ -87,9 +82,8 @@ def discover(config: Config) -> list[Repo]:
 def is_dormant(path: Path, dormant: Collection[Path]) -> bool:
     """Return True when ``path`` is listed dormant or is under a listed path.
 
-    Looks up ``path`` and its ancestors rather than testing every listed path,
-    so the cost follows the depth of the repo and not the length of the list.
-    Both are lexical comparisons, so the two agree entry for entry.
+    Looks up ``path`` and its ancestors, so the cost follows the depth of the repo
+    and not the length of the list. The comparison is lexical.
     """
     if not dormant:
         return False
@@ -103,6 +97,9 @@ def git_dir(root: Path) -> Path:
     ``gitdir: <path>``, so their refs and reflog are outside the working tree.
     Read here rather than through ``git rev-parse`` to keep discovery and the
     check of the reflog's mtime free of subprocesses.
+
+    Returns ``root / ".git"`` when that is missing or unusable, so the path is not
+    proof of a repo.
     """
     marker = root / ".git"
     try:

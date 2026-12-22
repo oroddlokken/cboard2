@@ -8,7 +8,7 @@ at the top.
 
 ## Requirements
 
-Python 3.13 and git. A GitHub repo needs [`gh`](https://cli.github.com)
+Python 3.13 or later and git. A GitHub repo needs [`gh`](https://cli.github.com)
 authenticated for its Remote and PR columns; without it those cells read `?` and
 the rest still works.
 
@@ -55,8 +55,8 @@ work still sorts you to the top.
 | `t` | Window: all, 1h, 1d, 7d, 30d |
 | `D` | Toggle the selected repo dormant, and write that to the config file |
 | `P` | Check out the default branch and pull it |
-| `A` | Bring every visible repo the last remote read found behind up to date, four at a time. A repo with another branch checked out keeps it checked out: only its default branch is fast-forwarded |
-| `r` `R` | Poll now; `R` also ignores the dormant interval and runs a remote read when `remote` is on |
+| `A` | Bring every visible repo whose default branch is behind (`behind main`) up to date, four at a time. A repo with another branch checked out keeps it checked out: only its default branch is fast-forwarded. A repo that is only `behind origin/fix` is skipped |
+| `r` `R` | Search the roots again, poll now and sort the rows again; `R` also ignores the dormant interval and runs a remote read when `remote` is on. The 2-second poll updates the cells but keeps the row order until a repo is added to or removed from the visible rows |
 | `q` | Quit |
 
 `P` and `A` are the only keys that write to a repo. Everything else reads.
@@ -67,6 +67,7 @@ work still sorts you to the top.
 cboard ls                  # the table, as plain columns
 cboard ls --remote         # add the remote columns, served from the cache
 cboard json --since 2h     # the same rows as JSON
+cboard json --limit 10     # at most 10 rows, the most recently active family first
 cboard busy --since 5m     # exit 0 if any repo was active in the last 5 minutes
 cboard busy --remote       # exit 0 if anything is behind or has a pull request too
 ```
@@ -115,11 +116,11 @@ that row expands it, and `enter` again collapses it.
 
 ## Where the numbers come from
 
-The table is built from two git commands per repo. `status --porcelain=v2 --branch` gives the
+The local git columns are read with two commands per repo. `status --porcelain=v2 --branch` gives the
 branch, dirty counts and ahead/behind; `log -1` gives the HEAD subject and its age.
 Both run across a thread pool: 94 repos in 0.28s on the author's machine, which
 makes a 2-second poll affordable. A merge or rebase in progress and the number of stash
-entries cost no third git command: `MERGE_HEAD`, `rebase-merge` and the stash
+entries cost no further git command: `MERGE_HEAD`, `rebase-merge` and the stash
 reflog are files in the git directory, and are read there.
 The `--no-optional-locks` flag keeps the poller from taking `.git/index.lock`
 while you are running git yourself.
@@ -129,8 +130,8 @@ movement with a timestamp and a verb. Working-tree edits change nothing under
 `.git`, so "last edited" is the newest mtime among the paths git reports dirty.
 
 The remote columns come from two `gh search prs` calls — one for the pull requests
-you wrote, one for the review-requested pull requests — and one batched GraphQL
-query for default branches, checked-out branches, the merged pull request of each
+you wrote, one for the review-requested pull requests — and from GraphQL queries,
+each for a batch of repos, for default branches, checked-out branches, the merged pull request of each
 checked-out branch and each pull request's checks rollup. An origin off GitHub
 gets `git ls-remote --symref origin HEAD` instead, with the
 same branches named as extra refs, so a self-hosted or GitLab remote still

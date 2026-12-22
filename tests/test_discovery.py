@@ -266,11 +266,7 @@ def test_a_stored_repo_list_stamped_ahead_of_now_is_refused(
     tree: Path,
     make_repo: RepoFactory,
 ) -> None:
-    """A clock that went backwards must not keep a stored list fresh.
-
-    Without the check, the list would stay fresh until the clock passes its
-    timestamp.
-    """
+    """A clock that went backwards must not keep a stored list fresh."""
     make_repo("alpha")
     config = _config(tree)
     target = tree / "store" / "repos.json"

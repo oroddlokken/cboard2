@@ -70,7 +70,6 @@ class _RecordingGh:
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, args: Sequence[str]) -> str | None:
-        """Record the call and answer by which gh command it is."""
         self.calls.append(tuple(args))
         if args[0] == "search" and "--review-requested=@me" in args:
             return self.answers.get("review", self.answers.get("search"))
@@ -489,7 +488,7 @@ def test_a_pull_clears_behind_from_the_cache_alone(
     cache = tmp_path / "remote.json"
     ahead_sha = git(git_repo, "rev-parse", "HEAD").strip()
 
-    # A read taken while local main was one commit back.
+    # A read taken while local main was at the origin tip.
     (git_repo / "tracked.txt").write_text("two\n", encoding="utf-8")
     git(git_repo, "commit", "-qam", "Move main forward")
     moved = git(git_repo, "rev-parse", "HEAD").strip()
@@ -498,7 +497,7 @@ def test_a_pull_clears_behind_from_the_cache_alone(
     board.read_remote()
     assert board.refresh(now=NOW)[0].remote.behind_default is False
 
-    # A cache written when origin was ahead of this repo.
+    # Move local main back one commit, so the stored origin tip is ahead of it.
     git(git_repo, "reset", "-q", "--hard", ahead_sha)
     cold = _remote_board(git_repo.parent, _RecordingGh({}), cache=cache)
 

@@ -64,11 +64,6 @@ class Hit(NamedTuple):
 
 ALLOWLIST = [
     Allowed("justfile", r"\bdead code\b", "field term: dead code"),
-    Allowed(
-        "src/cboard2/remote.py",
-        r"so the rule above holds$",
-        "logical sense: a rule holds (is true)",
-    ),
 ]
 
 
@@ -137,7 +132,7 @@ def python_lines(text: str) -> Iterator[tuple[int, str]]:
 
 
 def comment_lines(text: str, marker: str) -> Iterator[tuple[int, str]]:
-    """Yield the lines that are comments from their first character."""
+    """Yield the lines that contain only a comment, indented or not."""
     for number, line in enumerate(text.split("\n"), 1):
         if line.lstrip().startswith(marker) and not line.startswith("#!"):
             yield number, line
@@ -188,19 +183,16 @@ def find_hits(root: Path, paths: list[str]) -> list[Hit]:
 
 
 def is_allowed(hit: Hit, entry: Allowed) -> bool:
-    """Say whether one allowlist entry covers a hit."""
     return fnmatch.fnmatch(hit.path, entry.path_glob) and bool(
         re.search(entry.line_regex, hit.line)
     )
 
 
 def rejected(hits: list[Hit], allowlist: list[Allowed]) -> list[Hit]:
-    """Return the hits that no allowlist entry covers."""
     return [hit for hit in hits if not any(is_allowed(hit, e) for e in allowlist)]
 
 
 def stale(hits: list[Hit], allowlist: list[Allowed]) -> list[Allowed]:
-    """Return the allowlist entries that cover no hit."""
     return [entry for entry in allowlist if not any(is_allowed(h, entry) for h in hits)]
 
 
@@ -232,7 +224,6 @@ def test_every_allowlist_entry_matches_a_line(repo_hits: list[Hit]) -> None:
 
 
 def scan(tmp_path: Path, name: str, text: str) -> list[tuple[int, str]]:
-    """Write one file and return its (line number, word) hits."""
     (tmp_path / name).write_text(text)
     return [(hit.line_number, hit.word) for hit in find_hits(tmp_path, [name])]
 

@@ -360,7 +360,6 @@ def test_a_stored_pr_without_a_checks_field_reads_as_unknown(tmp_path: Path) -> 
 
 
 def test_the_dict_coercion_helper_has_one_definition() -> None:
-    """Remotecache reads JSON through remote's helper rather than a copy of it."""
     assert remotecache.as_dict is remote.as_dict
 
 

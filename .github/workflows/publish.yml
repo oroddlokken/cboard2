@@ -127,9 +127,9 @@ jobs:
           URL="https://github.com/oroddlokken/cboard2/releases/download/${TAG}/${WHEEL}"
           # The release asset takes a moment to become downloadable. curl -f
           # exits non-zero on the 404 so the download is the retry condition;
-          # without it curl writes GitHub's "Not Found" body to stdout and the
-          # digest of that text goes into the formula. unzip -t catches a body
-          # that arrived with a 200 and is not a wheel.
+          # without it curl writes GitHub's "Not Found" body to wheel.whl and the
+          # loop stops on the first try. unzip -t catches a body that arrived with
+          # a 200 and is not a wheel.
           for i in 1 2 3 4 5; do
             if curl -fsSL -o wheel.whl "$URL"; then break; fi
             sleep 10

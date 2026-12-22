@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ── Colors ────────────────────────────────────────────────────────────
 if [[ -t 1 ]]; then
     GREEN='\033[0;32m' RED='\033[0;31m' YELLOW='\033[0;33m'
     BOLD='\033[1m' DIM='\033[2m' RESET='\033[0m'
@@ -14,7 +13,6 @@ ok()    { printf "${GREEN}✓${RESET} %s\n" "$*"; }
 warn()  { printf "${YELLOW}!${RESET} %s\n" "$*"; }
 die()   { printf "${RED}✗${RESET} %s\n" "$*" >&2; exit 1; }
 
-# ── Usage ─────────────────────────────────────────────────────────────
 usage() {
     cat <<EOF
 Usage: $(basename "$0") [--no-watch] [--skip-checks] <version>
@@ -31,7 +29,6 @@ Options:
 EOF
 }
 
-# ── Parse args ────────────────────────────────────────────────────────
 WATCH=true
 SKIP_CHECKS=false
 VERSION=""
@@ -72,7 +69,6 @@ ORIGINAL_REF=$(git symbolic-ref --quiet --short HEAD || git rev-parse HEAD)
 restore() { git checkout --quiet "$ORIGINAL_REF" 2>/dev/null || true; }
 trap restore EXIT
 
-# ── Phase 1: Local checks ────────────────────────────────────────────
 if [[ "$SKIP_CHECKS" == false ]]; then
     info "Running lint-all…"
     just lint-all
@@ -85,9 +81,6 @@ else
     warn "Skipping local checks (--skip-checks)"
 fi
 
-# ── Phase 1: Release prep ────────────────────────────────────────────
-
-# Determine next RC number
 LAST_RC=$(git tag -l "${TAG_PREFIX}.*" | sed "s/${TAG_PREFIX}\.//" | sort -n | tail -1)
 if [[ -z "$LAST_RC" ]]; then
     RC=1
@@ -98,7 +91,6 @@ RC_TAG="${TAG_PREFIX}.${RC}"
 
 info "Preparing ${RC_TAG} on branch ${BRANCH}"
 
-# Create or reuse the release branch.
 NEEDS_FORCE_PUSH=false
 REUSING_BRANCH=true
 if git show-ref --verify --quiet "refs/heads/${BRANCH}"; then
@@ -131,13 +123,14 @@ fi
 # Stamp CHANGELOG: insert version header after [Unreleased]
 DATE=$(date +%Y-%m-%d)
 if ! grep -q "^## ${VERSION}" CHANGELOG.md; then
+    # BSD sed (macOS) needs a suffix after -i, and GNU sed accepts one only when it
+    # is attached.
     sed -i.bak "s/^## \[Unreleased\]/## [Unreleased]\n\n## ${VERSION} (${DATE})/" CHANGELOG.md
     rm -f CHANGELOG.md.bak
     git add CHANGELOG.md
     git commit --quiet -m "Prepare changelog for v${VERSION}"
 fi
 
-# Skip tagging if HEAD already has an RC tag (nothing changed)
 EXISTING_TAG=$(git tag --points-at HEAD | grep "^${TAG_PREFIX}\." || true)
 if [[ -n "$EXISTING_TAG" ]]; then
     warn "HEAD already tagged as ${EXISTING_TAG} — nothing changed, skipping tag."
@@ -158,7 +151,6 @@ else
     ok "RC tag ${RC_TAG} pushed"
 fi
 
-# Open PR if one doesn't exist yet
 PR_URL=""
 if ! gh pr view "${BRANCH}" > /dev/null 2>&1; then
     PR_URL=$(gh pr create \
@@ -182,7 +174,6 @@ else
     ok "PR: ${PR_URL}"
 fi
 
-# ── Status summary ───────────────────────────────────────────────────
 echo ""
 info "Release status for v${VERSION}"
 printf "  ${BOLD}RC tag:${RESET}  %s\n" "$RC_TAG"
@@ -235,7 +226,6 @@ if [[ -n "$PR_JSON" ]]; then
     fi
 fi
 
-# ── Phase 2: Watch ────────────────────────────────────────────────────
 [[ "$WATCH" == false ]] && exit 0
 
 echo ""

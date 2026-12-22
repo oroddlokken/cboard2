@@ -46,8 +46,7 @@ packages = ["src/cboard2"]
 [tool.hatch.build.targets.sdist]
 # An include-list, not an exclude-list, because hatchling reads the root
 # .gitignore alone: a directory a tool gitignores from inside itself stays
-# invisible to git status and still ships. Without this section the sdist
-# included assets/cboard2.png and the whole .dogcats store, 1.29 MiB of it.
+# invisible to git status and still ships.
 include = [
   "/src",
   "/docs",

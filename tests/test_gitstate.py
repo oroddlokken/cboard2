@@ -1,7 +1,4 @@
-"""Tests for polling git state and for the dormant interval.
-
-A dormant repo is polled at most once per dormant interval.
-"""
+"""Tests for polling git state and for the dormant interval."""
 
 from __future__ import annotations
 

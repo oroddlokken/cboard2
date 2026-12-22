@@ -57,7 +57,6 @@ class _Walks:
         self.count = 0
 
     def __call__(self, config: Config) -> list[Repo]:
-        """Record the walk and return what discovery found."""
         self.count += 1
         return discover(config)
 
@@ -71,7 +70,6 @@ class _BlockingWalk(_Walks):
         self.release = threading.Event()
 
     def __call__(self, config: Config) -> list[Repo]:
-        """Announce the walk, wait for the test, then return what it found."""
         self.entered.set()
         self.release.wait(30)
         return super().__call__(config)
@@ -85,12 +83,10 @@ class _AnnouncingLock:
         self.arrived = threading.Semaphore(0)
 
     def __enter__(self) -> None:
-        """Announce this caller, then wait for the lock."""
         self.arrived.release()
         self._inner.acquire()
 
     def __exit__(self, *_: object) -> None:
-        """Hand the lock to whoever is waiting."""
         self._inner.release()
 
 
@@ -259,10 +255,7 @@ def test_a_second_walk_in_one_process_walks_rather_than_reading_the_stored_repo_
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The stored repo list is read on a cold start only.
-
-    A board that has already walked the roots walks them again.
-    """
+    """The stored repo list is read on a cold start only."""
     _init(tmp_path, "first")
     walks = _Walks()
     monkeypatch.setattr("cboard2.board.discover", walks)
@@ -354,10 +347,7 @@ def test_entries_reads_only_the_named_repo(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cost this guards: one modal must not merge every reflog.
-
-    That is the reflog of every repo in the repo list.
-    """
+    """One modal must not merge the reflog of every repo in the repo list."""
     (tmp_path / "one").mkdir()
     git(tmp_path / "one", "init", "-b", "main", "-q")
     board = _board(tmp_path)

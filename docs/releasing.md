@@ -4,12 +4,15 @@ Releasing is the user's call. Read this before running anything in it.
 
 ## `just release-prep` is irreversible past the PR merge
 
-`just release-prep <version>` runs `just lint-all` and `just test-all`, stamps `CHANGELOG.md`,
-resets an existing `release/v<version>` branch to `main`, force-pushes it with lease, pushes a
-`vX.Y.Z-rc.N` tag, and opens a pull request.
+`just release-prep <version>` runs `just lint-all` and `just test-all`, then checks out
+`release/v<version>`. An existing branch that lacks commits from `main` is reset to `main` and later
+force-pushed with lease. The script then stamps `CHANGELOG.md`, pushes the branch and a
+`vX.Y.Z-rc.N` tag, and opens a pull request if there is none. It keeps running until the pull
+request is merged and `publish.yml` has finished; pass `-W` to exit once the pull request is open.
 
 The branch work happens in this clone rather than in a worktree. The tree has to be clean, and
-the script checks out `release/v<version>` and returns you to the branch you started on.
+the script checks out `release/v<version>` and returns you to the branch you started on. The
+`just` recipe runs `git pull origin main` after the script.
 
 An existing branch counts whether or not this clone has it. A branch that exists only on origin is
 fetched, because a branch created from `main` instead has diverged from the remote branch, and git
@@ -46,7 +49,7 @@ The formula file keeps the distribution's name while the command is `cboard`, so
 `brew install oroddlokken/tap/cboard2` installs the `cboard` command and links it into Homebrew's
 `bin` directory, which is on PATH.
 
-The tap is a separate repo with no checkout under `~/git`. Clone it before editing rather than
+The tap is a separate repo, `oroddlokken/homebrew-tap`. Clone it before editing rather than
 assuming a nearby directory is it.
 
 The `update-homebrew` job reads `HOMEBREW_TAP_TOKEN` from this repo's secrets — a PAT with
@@ -57,8 +60,8 @@ token that can only read the tap fails the release before anything is published.
 
 `scripts/check-sdist` fails a source distribution (sdist) over 1 MiB or one that contains a
 top-level entry outside its allowlist. The include-list in `pyproject.toml` is what keeps the sdist
-to `src/`, `docs/`
-and three files; nothing else notices that section being loosened.
+to `src/`, `docs/` and the top-level files it names; nothing else notices that section being
+loosened.
 
 It runs on every pull request in `ci.yml`, and in `publish.yml` ahead of the tag push, because that
 push is the first irreversible step. A directory that belongs in the sdist goes into the

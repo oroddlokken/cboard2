@@ -12,7 +12,7 @@ _SUFFIXES: dict[str, float] = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
 def parse_duration(text: str) -> float:
-    """Parse ``30s`` / ``5m`` / ``4h`` / ``1d``, or a bare number of seconds.
+    """Parse ``30s`` / ``5m`` / ``4h`` / ``1d``, or a bare number, into seconds.
 
     Raises :class:`ValueError` for anything else, including an empty string and
     a negative or non-finite value.

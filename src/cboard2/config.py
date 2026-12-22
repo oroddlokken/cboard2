@@ -1,8 +1,9 @@
 """Which repos cboard2 watches, how deep it looks, and which it polls rarely.
 
 Every key has a default, so an absent config file is the normal case and not an
-error. A file that exists but contains an unusable value raises
-:class:`ConfigError` naming the key, rather than falling back and hiding it.
+error. A file that is not valid TOML, or contains an unusable value, raises
+:class:`ConfigError` naming the file or the key, rather than falling back and
+hiding it.
 """
 
 from __future__ import annotations
@@ -23,16 +24,14 @@ DEFAULT_ROOTS: tuple[str, ...] = ("~/git",)
 """Searched when no ``roots`` key is set.
 
 Narrower than ``~`` on purpose: a home-wide walk also finds the repos in
-``~/Trash`` and ``~/Library``, which nobody is working in. Add a root for
-anything kept elsewhere.
+``~/Library``, which nobody is working in. Add a root for anything kept elsewhere.
 """
 
 DEFAULT_MAX_DEPTH = 1
 """Directory levels below a root that the walk descends before giving up.
 
-1 means direct children only, so ``~/git/keyforge`` is found and
-``~/git/_old/network-routing-overview`` is not. Set 2 for a
-``~/git/<org>/<repo>`` layout.
+1 means direct children only, so ``~/git/<repo>`` is found and
+``~/git/<org>/<repo>`` is not. Set 2 for that layout.
 """
 
 DEFAULT_DORMANT_INTERVAL = 4 * 3600.0
@@ -41,9 +40,9 @@ DEFAULT_DORMANT_INTERVAL = 4 * 3600.0
 DEFAULT_REMOTE = True
 """Whether the dashboard asks each origin about default branches and pull requests.
 
-Set ``remote = false`` to keep cboard2 entirely off the network. Leaving it on
-costs nothing where ``gh`` is missing or not authenticated: those repos read as
-unknown.
+Set ``remote = false`` to turn the remote reads off; the dashboard's ``P`` and ``A``
+keys still fetch. Leaving it on costs nothing where ``gh`` is missing or not
+authenticated: those repos read as unknown.
 """
 
 DEFAULT_ORIGIN_COLORS = True
@@ -59,7 +58,8 @@ DEFAULT_WORKTREES = True
 """Whether a repo's linked worktrees get rows of their own.
 
 A worktree has its own HEAD and its own dirty tree, so it is work the dashboard
-would otherwise hide. Set ``worktrees = false`` to see one row per repo.
+would otherwise hide. ``worktrees = false`` leaves out the ones the walk does not
+find by itself; a worktree directory under a root still gets a row.
 """
 
 DEFAULT_WORKTREE_LIMIT = 5
@@ -71,14 +71,15 @@ collapsed into one row that enter expands. 0 collapses every worktree.
 
 
 class ConfigError(Exception):
-    """A config file was found, but one of its keys cannot be used."""
+    """A config file was found, but it is not valid TOML or a key cannot be used."""
 
 
 @dataclass(frozen=True, slots=True)
 class Config:
     """The config: where to look, how deep, and which repos to poll rarely.
 
-    A repo under ``dormant`` is polled once per dormant interval.
+    A repo under ``dormant`` is polled once per dormant interval. The intervals are
+    in seconds.
     """
 
     roots: tuple[Path, ...]
@@ -122,7 +123,11 @@ def default_config() -> Config:
 
 
 def load_config(path: Path | None = None) -> Config:
-    """Read the config file, or return :func:`default_config` if it is absent."""
+    """Read the config file, or return :func:`default_config` if it is absent.
+
+    ``path`` defaults to :func:`config_path`. Raises :class:`ConfigError` when the
+    file is not valid TOML or a key has an unusable value.
+    """
     target = path or config_path()
     try:
         raw = target.read_bytes()
@@ -167,7 +172,6 @@ def _paths(
 
 
 def _non_negative_int(data: dict[str, object], key: str, fallback: int) -> int:
-    """Read an integer key, rejecting a non-integer or negative value."""
     value = data.get(key, fallback)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         msg = f"{key} must be a non-negative integer"

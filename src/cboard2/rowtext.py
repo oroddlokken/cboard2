@@ -1,7 +1,7 @@
-"""Row-cell text, as plain strings, for both surfaces.
+"""Row-cell text, as plain strings, for the CLI table and the dashboard.
 
-Textual-free on purpose: :mod:`cboard2.cli` calls these on the ``ls`` and
-``busy`` path, which must not spend ~0.2s importing Textual (see
+Must not import Textual: :mod:`cboard2.cli` imports this module for every
+subcommand, and ``ls`` and ``busy`` must not spend ~0.2s on that import (see
 :mod:`cboard2.app`). :mod:`cboard2.tui` wraps each string in a styled
 :class:`rich.text.Text`.
 """
@@ -100,7 +100,10 @@ def pr_text(row: Row, worst: str) -> str:
     """Return the counts of the user's open and review-requested pull requests.
 
     The two are separate counts because they ask for different work: one is
-    theirs to get merged, the other is somebody else's to unblock.
+    theirs to get merged, the other is somebody else's to unblock. ``?`` means
+    neither search was answered, and ``—`` that no pull request was found.
+
+    ``worst`` is passed on to :func:`own_pr_text`.
     """
     remote = row.remote
     if not (remote.prs_answered or remote.review_prs_answered):

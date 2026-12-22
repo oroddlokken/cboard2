@@ -1,20 +1,12 @@
 """Read and write the remote cache file, so a restart and a repeat CLI call are free.
 
-The file stores a :class:`cboard2.remote.Cached`.
+The file stores a :class:`cboard2.remote.Cached`, whose docstring says why the
+behind markers are left out. :meth:`cboard2.remote.RemoteReader.prime` derives them
+on load.
 
-Only what the remote read returned is stored, keyed by ``owner/name`` on GitHub and
-by the origin URL elsewhere: the default branch and its tip, the tip of each
-branch the read asked about by name, the merged pull request that came off each
-of those branches, and the pull requests the user authored or was asked to
-review with each one's checks state, and whether either search hit its
-result limit. The two behind markers are
-deliberately absent — they are derived from the local refs, so a cached copy
-would keep reporting ``behind main`` after a pull.
-:meth:`cboard2.remote.RemoteReader.refresh_local` recomputes them on load.
-
-The key is the remote rather than the repo path because that is what the answer
-is about. Two clones of one repo share an entry, and moving a clone does not
-invalidate it.
+Entries are keyed by ``owner/name`` on GitHub and by the origin URL elsewhere, not by
+repo path, because that is what the answer is about. Two clones of one repo share an
+entry, and moving a clone does not invalidate it.
 """
 
 from __future__ import annotations
@@ -33,7 +25,7 @@ if TYPE_CHECKING:
 _ENV_CACHE_PATH = "CBOARD2_CACHE"
 """Env var pointing at an alternate cache file, for tests and power users."""
 
-VERSION = 6  # 6: the PR flag keys were renamed to prs_answered and review_prs_answered.
+VERSION = 6
 """Schema version. A file written by another version is read as a cold cache.
 
 Bumped whenever a stored field is added or changes meaning, so a file from an
@@ -266,5 +258,4 @@ def _requests(value: object) -> tuple[PullRequest, ...]:
 
 
 def _text(value: object) -> str:
-    """Return ``value`` when it is a string, else the empty string."""
     return value if isinstance(value, str) else ""

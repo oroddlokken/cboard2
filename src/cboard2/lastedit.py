@@ -1,11 +1,10 @@
 """When a repo was last edited, from the mtimes of the files git reports dirty.
 
 The reflog covers HEAD movements only, so an hour of editing without a commit
-leaves no trace in it. That repo is the most interesting row on the dashboard,
-so it cannot be the one that sorts last.
+leaves no trace in it. A sort on the reflog alone would place that repo last.
 
-The paths come free with the status output the poller already parses, which
-makes this one ``stat`` per dirty path and no extra git call.
+The paths come from the status output the poller already parses, so this costs one
+``stat`` per dirty path and no extra git call.
 """
 
 from __future__ import annotations
@@ -29,6 +28,7 @@ inside a second.
 class LastEdit:
     """The newest mtime found, and whether the search was cut short.
 
+    ``at`` is a unix time in seconds, or None when no path could be stat'ed.
     ``capped`` means more paths were dirty than :data:`STAT_CAP`, so ``at`` is
     the newest of those looked at rather than of all of them.
     """
@@ -46,7 +46,8 @@ def newest_mtime(
     """Return the newest mtime among ``paths``, resolved against ``root``.
 
     A path that cannot be stat'ed falls back to its parent directory, because a
-    deleted file leaves no file to read and bumps the directory instead.
+    deleted file leaves no file to read and bumps the directory instead. Only the
+    first ``cap`` paths are looked at.
     """
     newest: float | None = None
     for relative in paths[:cap]:

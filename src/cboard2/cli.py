@@ -1,4 +1,4 @@
-"""Non-interactive surface: a table, JSON, and an exit code.
+"""Non-interactive subcommands: a table, JSON, and an exit code.
 
 For tmux statuslines, watch-loops and shell guards. ``prune``, ``add`` and
 ``forget`` from changeboard have no counterpart here: there is no store to
@@ -50,7 +50,12 @@ _REMOTE_HEADERS = ("REMOTE", "PR")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Parse arguments and run the requested subcommand."""
+    """Parse arguments and run the requested subcommand.
+
+    Opens the dashboard when there is none. ``argv`` defaults to the process
+    arguments. Returns the exit code: 2 for an unusable config, 1 when ``busy``
+    finds no busy repo, and 0 otherwise.
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
@@ -80,8 +85,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 def duration(text: str) -> float:
     """Parse a ``--since`` value.
 
-    Wrapped so argparse names ``duration`` in its usage error instead of
-    tracebacking out of :func:`cboard2.duration.parse_duration`.
+    Wrapped so argparse's usage error reads ``invalid duration value`` and not
+    ``invalid parse_duration value``.
     """
     return parse_duration(text)
 
@@ -151,7 +156,11 @@ def cmd_ls(
     now: float | None = None,
     remote: bool = False,
 ) -> int:
-    """Print a fixed-width table of repos to stdout."""
+    """Print a fixed-width table of repos to stdout and return 0.
+
+    ``since`` is a window in seconds before ``now``; None prints every repo.
+    ``remote`` adds the remote columns and reads nothing itself.
+    """
     moment = time.time() if now is None else now
     rows = _select(board, since, moment)
     sys.stdout.write(format_table(rows, moment, remote=remote) + "\n")
@@ -171,7 +180,8 @@ def cmd_json(
     ``default_answered`` and ``prs_answered`` read false, so a consumer parses
     one shape either way and can tell unknown from current.
 
-    ``limit`` keeps the first N rows, which are the most recently active ones.
+    ``since`` is a window in seconds before ``now``; None prints every repo.
+    ``limit`` keeps the first N rows, in :meth:`cboard2.board.Board.refresh` order.
 
     A family emits its PR arrays once: ``remote.prs_row`` names the path of the
     row that contains them, and ``remote.prs`` and ``remote.review_prs`` read
@@ -210,10 +220,10 @@ def cmd_busy(
 ) -> int:
     """Exit 0 when any repo is busy, 1 otherwise.
 
-    Local activity inside the window always counts. ``remote`` adds the repos
-    the last remote read found behind their origin or with a pull request open
-    or review-requested, which a shell prompt checks precisely because they show
-    no local activity.
+    Local activity in the ``since`` seconds before ``now`` always counts.
+    ``remote`` adds the repos the last remote read found behind their origin or
+    with a pull request open or review-requested, which a shell prompt checks
+    precisely because they show no local activity.
     """
     moment = time.time() if now is None else now
     rows = board.refresh(now=moment)
@@ -316,16 +326,11 @@ def truncated(row: Row) -> bool:
 
 
 def _flag(remote: RemoteState, name: str) -> bool:
-    """Read a truncation flag, false on a remote state that has none.
-
-    Read through :func:`getattr` because a cache written before ``remote.py``
-    tracked the search limit has neither attribute.
-    """
+    """Return the truncation flag called ``name`` as a bool."""
     return bool(getattr(remote, name, False))
 
 
 def _merged_dict(pr: MergedPR | None) -> dict[str, object] | None:
-    """Return the merged pull request of the checked-out branch, or None."""
     if pr is None:
         return None
     return {
@@ -337,7 +342,6 @@ def _merged_dict(pr: MergedPR | None) -> dict[str, object] | None:
 
 
 def _pr_dict(pr: PullRequest) -> dict[str, object]:
-    """Return one pull request as JSON-ready fields."""
     return {
         "number": pr.number,
         "title": pr.title,
@@ -351,7 +355,7 @@ def _pr_dict(pr: PullRequest) -> dict[str, object]:
 def format_table(rows: Sequence[Row], now: float, *, remote: bool = False) -> str:
     """Render the rows as columns padded to their widest cell.
 
-    ``remote`` adds the two remote columns. They are left out otherwise
+    ``remote`` adds the remote columns. They are left out otherwise
     because a bare ``ls`` makes no network call and would print a column of
     question marks.
 
@@ -386,7 +390,7 @@ def _cells(row: Row, now: float, *, remote: bool) -> tuple[str, ...]:
 
 
 def _select(board: Board, since: float | None, now: float) -> list[Row]:
-    """Poll and return the rows inside the window, newest first."""
+    """Poll and return the rows inside the window, in the order the board has them."""
     rows = board.refresh(now=now)
     if since is None:
         return rows

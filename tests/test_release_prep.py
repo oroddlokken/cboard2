@@ -121,24 +121,23 @@ def remote_and_clone(tmp_path: Path) -> tuple[Path, Path]:
 
 @pytest.fixture
 def gh_stub(tmp_path: Path) -> Path:
-    """Return a bin directory that contains the ``gh`` stub."""
     bin_dir = tmp_path / "bin"
     _make_gh_stub(bin_dir)
     return bin_dir
 
 
 class TestRemoteOnlyBranch:
-    """A release branch on the remote that the clone does not have."""
+    """Runs in a clone that does not have the release branch."""
 
     def test_reuses_remote_branch_instead_of_forking(
         self,
         remote_and_clone: tuple[Path, Path],
         gh_stub: Path,
     ) -> None:
-        """The rerun builds on the remote tip and pushes without a conflict.
+        """The rerun resets the fetched branch to main and force-pushes it.
 
-        Probing only ``refs/heads/<branch>`` would branch off main and produce
-        a sibling of the remote tip that no push can fast-forward.
+        Probing only ``refs/heads/<branch>`` would create the branch from main and
+        push it without force, which the remote rejects as a non-fast-forward.
         """
         remote, repo = remote_and_clone
 
@@ -248,8 +247,8 @@ class TestWatchPhase:
     ) -> None:
         """An empty rollup means the check has not registered, not that it failed.
 
-        gh exits non-zero for both, which ended the first real release run
-        after every push had already completed.
+        gh exits non-zero for both, so the script waits for a check to register
+        before it runs ``gh pr checks --watch``.
         """
         _remote, repo = remote_and_clone
         counter = tmp_path / "rollup-calls"

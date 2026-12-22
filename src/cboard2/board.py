@@ -51,15 +51,18 @@ interval.
 
 @dataclass(frozen=True, slots=True)
 class Row:
-    """One repo's current state, with when it was last active."""
+    """One repo's current state, with when it was last active.
+
+    ``moved_at`` is when HEAD last moved, in unix seconds, or None when the repo has
+    no reflog entries.
+    """
 
     state: RepoState
     moved_at: float | None
     remote: RemoteState = UNKNOWN
     """What the last remote read returned, or :data:`cboard2.remote.UNKNOWN`.
 
-    Defaulted because a caller testing a renderer has no remote state to
-    supply, and unknown is the honest value there.
+    Defaulted because a caller testing a renderer has no remote state to supply.
     """
 
     active_at: float = field(init=False)
@@ -67,7 +70,7 @@ class Row:
 
     Falls back to HEAD's commit time, which is all a repo has when its reflog
     is disabled and its tree is clean. Computed once here because a sort, a
-    filter and two renderers read it within one pass over the same frozen row.
+    filter and the renderers read it within one pass over the same frozen row.
     """
 
     def __post_init__(self) -> None:
@@ -105,7 +108,11 @@ class Board:
         return self._repos
 
     def rescan(self, *, now: float | None = None) -> list[Repo]:
-        """Walk the roots again and drop readings for repos that went away."""
+        """Walk the roots again and drop readings for repos that went away.
+
+        Stores the new repo list on disk and returns it. A call that arrives while
+        another walk is running returns that walk's list instead.
+        """
         return self._scan(time.time() if now is None else now, stored=False)
 
     def _scan(self, moment: float, *, stored: bool) -> list[Repo]:
@@ -148,22 +155,17 @@ class Board:
         rescan: bool = False,
         now: float | None = None,
     ) -> list[Row]:
-        """Poll every due repo and return the rows, most recently active first.
+        """Poll every due repo and return the rows, most recently active family first.
 
-        ``force`` polls dormant repos too, ignoring their dormant interval.
-        ``rescan`` walks the roots without waiting for :data:`RESCAN_INTERVAL`,
-        which is what the ``r`` key asks for. Without either, the repo list is
-        taken on the first call and then once per rescan interval, so a repo
-        cloned or deleted while a dashboard is open is picked up. Only the first
-        call may take the list another process stored; every later one walks.
+        ``force`` polls dormant repos too. ``rescan`` (the ``r`` key) walks the roots
+        now; without it the repo list is taken on the first call and then once per
+        :data:`RESCAN_INTERVAL`. Only the first call may take the list another
+        process stored; every later one walks.
 
-        The remote state is re-derived against the local refs here, never
-        re-fetched: a pull has to clear the behind marker on the next poll
-        rather than at the end of the remote interval.
+        The remote state is re-derived against the local refs here, never re-fetched.
 
-        The three readers run at once. None of them reads another's answer,
-        and each spends its time waiting on git subprocesses, so the poll
-        costs the slowest of the three rather than their sum.
+        The readers run at once: none of them reads another's answer, and each spends
+        its time waiting on git subprocesses.
         """
         moment = time.time() if now is None else now
         if rescan:
@@ -196,20 +198,20 @@ class Board:
         return (moment - self._scanned_at) >= RESCAN_INTERVAL
 
     def read_remote(self, *, force: bool = False, now: float | None = None) -> bool:
-        """Bring the remote state up to date, and report whether anything changed.
+        """Bring the remote state up to date, and report whether a read ran or loaded.
 
-        Kept out of :meth:`refresh` because the two calls take seconds while a
-        poll takes a fraction of one. The dashboard drives this from its own
-        worker so a remote read never stalls the table.
+        Kept out of :meth:`refresh` because a remote read takes seconds and a poll a
+        fraction of one, so the dashboard runs this in its own worker.
 
-        Loads the stored read first, which is often the whole answer: a cache
-        written inside ``remote_interval`` leaves nothing for the network to
-        do. ``force`` skips that check.
+        Loads the stored read first. One younger than ``remote_interval`` skips the
+        network, unless ``force`` is set.
 
-        Takes the repo list first when nothing has yet. The dashboard starts
-        this worker alongside its first poll, and without it the worker would
-        read an empty list and wait out its whole remote interval before trying
-        again.
+        Takes the repo list first when there is none yet. The dashboard starts this
+        worker alongside its first poll, and with an empty list the worker would wait
+        out its whole remote interval before trying again.
+
+        Returns False without doing anything when the config sets ``remote`` to
+        false, also with ``force``.
         """
         if not self.config.remote:
             return False
@@ -221,7 +223,7 @@ class Board:
 
     @property
     def remote_read_at(self) -> float | None:
-        """When the last remote read finished, or None before the first one."""
+        """When the last remote read started, or None before the first one."""
         return self._remote.read_at
 
     def activity(
@@ -230,16 +232,18 @@ class Board:
         since: float | None = None,
         limit: int = DEFAULT_FEED_LIMIT,
     ) -> list[Entry]:
-        """Return the merged cross-repo activity feed, newest first."""
+        """Return the merged cross-repo activity feed, newest first.
+
+        ``since`` is a unix time that drops older entries, and ``limit`` caps the
+        merged result.
+        """
         return self._reader.feed(self._repos, since=since, limit=limit)
 
     def entries(self, path: Path, *, limit: int) -> list[Entry]:
         """Return one repo's reflog entries, newest first.
 
-        Kept apart from :meth:`activity` because a caller showing one repo
-        would otherwise merge and sort the reflog of every repo in the repo
-        list to throw all but one away. A path not in the repo list has no
-        entries.
+        Reads that repo alone, where :meth:`activity` merges every repo's reflog. A
+        path not in the repo list has no entries.
         """
         repo = self._by_path.get(path)
         if repo is None:

@@ -57,5 +57,7 @@ mounted, a row is rendered, a key is bound), then a vendor's documented term,
 and a word of our own only where neither exists. Use one term for each thing
 and one verb for each action, repeated exactly.
 
-`tests/test_prose_verbs.py` fails on the banned words. Add a literal use to its
-allowlist with the reason, rather than rewording around the test.
+`tests/test_prose_verbs.py` fails on most of these words, and only in comments,
+docstrings and Markdown files; it does not read help text, printed messages or
+CHANGELOG.md. Add a literal use to its allowlist with the reason, rather than
+rewording around the test.

@@ -1,16 +1,12 @@
 """Read each repo's current git state by polling git, with no stored snapshot.
 
-Two calls per repo — one ``status --porcelain=v2 --branch`` and one ``log -1``
-— run across a thread pool. Measured on the author's machine: 94 repos in 0.28s
-at 16 workers, against 1.4s serially.
+Each repo costs one ``status --porcelain=v2 --branch`` and one ``log -1``, run
+across a thread pool. Measured on the author's machine: 94 repos in 0.28s at 16
+workers, against 1.4s serially.
 
-A merge or rebase in progress and the number of stash entries are read from
-the git directory instead of a third call: both are a marker file whose
-presence is the answer.
-
-A repo the config marks dormant is polled once per ``dormant_interval``
-instead of every 2 seconds, so a shelf of archived repos costs nothing per
-second. :meth:`Poller.poll` with ``force=True`` ignores the dormant interval.
+A merge or rebase in progress and the number of stash entries are read from the
+git directory, with no further git call: an operation leaves a marker file, and the
+stash reflog has one line per entry.
 """
 
 from __future__ import annotations
@@ -74,10 +70,8 @@ _STASH_LOG = "logs/refs/stash"
 _STASH_REF = "refs/stash"
 """Where the number of stash entries is read from, without running ``git stash list``.
 
-The reflog has one line per entry and is rewritten on a drop, so its line count
-is the number of stash entries. A repo whose reflog is missing falls back to
-whether the ref exists at all, which is worth one line of report rather than
-none.
+The reflog has one line per entry and is rewritten on a drop. A repo whose reflog is
+missing counts one entry when the ref exists and none when it does not.
 """
 
 
@@ -103,7 +97,7 @@ class RepoState:
     unstaged: int = 0
     untracked: int = 0
     unmerged: int = 0
-    """Paths git reports as unmerged, counted apart from the dirty counts."""
+    """Paths git reports as unmerged, in none of the counts above."""
 
     operation: str = NO_OPERATION
     """The operation in progress: merge, rebase, cherry-pick, revert, bisect or none."""
@@ -116,19 +110,34 @@ class RepoState:
 
     ahead: int = 0
     behind: int = 0
+    """Commits the local copy of ``upstream`` has and HEAD does not.
+
+    A commit not fetched yet is not counted; :mod:`cboard2.remote` asks the origin.
+    """
+
     upstream: str | None = None
     dirty_paths: tuple[str, ...] = ()
+    """Changed paths relative to ``path``, the new name for a rename.
+
+    At most :data:`STATUS_CAP` of them.
+    """
+
     dirty_capped: bool = False
     """More dirty entries than :data:`STATUS_CAP`, so the counts are partial."""
 
     last_edit: float | None = None
+    """Newest mtime among ``dirty_paths``, in unix seconds, or None without one."""
+
     last_edit_capped: bool = False
+    """More dirty paths than :data:`cboard2.lastedit.STAT_CAP`, so ``last_edit`` is
+    approximate."""
+
     main_git_dir: Path | None = None
     """The main repo's git directory when this row is a linked worktree."""
 
     @property
     def dirty(self) -> int:
-        """Total changed entries: staged, unstaged, untracked and unmerged."""
+        """Staged, unstaged, untracked and unmerged added up: ``MM`` counts twice."""
         return self.staged + self.unstaged + self.untracked + self.unmerged
 
     @property
@@ -180,7 +189,7 @@ class Snapshot:
     unmerged: int
     dirty_paths: tuple[str, ...]
     dirty_capped: bool = False
-    """More entry lines than :data:`STATUS_CAP`, so every count above is partial."""
+    """More entry lines than :data:`STATUS_CAP`, so the path counts are partial."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +268,9 @@ class Poller:
 
         ``force`` polls dormant repos too — what the dashboard's ``R`` binding
         calls.
+
+        ``repos`` is the whole repo list: the stored reading of any repo not in it
+        is dropped.
         """
         moment = time.time() if now is None else now
         self._forget_absent(repos)
@@ -294,6 +306,7 @@ class Poller:
             own = git_dir(repo.path)
             operation = read_operation(own)
             stash = count_stashes(repo.main_git_dir or own)
+        # ValueError: run_git raises UnicodeDecodeError on output it cannot decode.
         except (OSError, ValueError):
             return _unreadable(repo, moment)
 
@@ -352,7 +365,6 @@ class Poller:
 
 
 def _unreadable(repo: Repo, moment: float) -> RepoState:
-    """Build the state for a repo git could not read."""
     return RepoState(
         path=repo.path,
         name=repo.name,
@@ -443,8 +455,8 @@ def count_stashes(git_directory: Path, *, cap: int = STASH_CAP) -> StashDepth:
     A worktree shares the stash with the repo it belongs to, so the caller
     passes the common git directory rather than the worktree's own.
 
-    At most ``cap`` entries are counted, and only that many lines are read off
-    disk; a stash with more entries comes back capped.
+    At most ``cap`` entries are counted, and at most one line more than that is read
+    off disk; a stash with more entries comes back capped.
     """
     try:
         with (git_directory / _STASH_LOG).open(
@@ -489,8 +501,8 @@ def state_parts(state: RepoState) -> list[str]:
 def _entry_path(line: str) -> str:
     """Return the current path from a ``1``, ``2`` or ``u`` status line.
 
-    The three shapes put the path at a different field index, and a ``2``
-    rename line follows it with a tab and the old path.
+    Each kind of line has the path at its own field index, and a ``2`` rename line
+    follows it with a tab and the old path.
     """
     fields = _PATH_FIELD_INDEX[line[0]]
     parts = line.split(" ", fields)

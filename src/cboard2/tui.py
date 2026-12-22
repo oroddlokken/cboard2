@@ -1,12 +1,9 @@
 """Textual dashboard over the live git poll.
 
-Every column is read from git on an interval, so the table shows what is on
-disk rather than what some collector recorded earlier. Polling runs in a thread
-worker: 95 repos take about a quarter of a second, which is a visible stall if
-it happens on the UI thread.
+Polling runs in a thread worker: 95 repos take about a quarter of a second, which is
+a visible stall if it happens on the UI thread.
 
-Textual is imported here and nowhere else, so the CLI's ``ls`` path stays free
-of it.
+Textual is imported here and nowhere else; :mod:`cboard2.app` says why.
 """
 
 from __future__ import annotations
@@ -76,8 +73,8 @@ _COLUMNS = (
 type Painted = dict[str, tuple[tuple[str, str], ...]]
 """The text and style last written per cell, so only changed cells are rewritten.
 
-The style is held with the text because a cell can keep its text and change
-color: the repo name is uncolored until the first remote read names its origin.
+The style is stored with the text because a cell can keep its text and change
+color, as the repo name does when its origin changes.
 """
 
 _SORTS = ("recent", "name", "dirty")
@@ -92,6 +89,7 @@ _WINDOWS: tuple[tuple[str, float | None], ...] = (
 )
 """Time windows cycled by ``t`` — label and lookback in seconds."""
 
+# Default for a direct cap_worktrees call; the dashboard passes config.worktree_limit.
 _WORKTREE_LIMIT = 5
 """Worktree rows rendered per repo before the rest are collapsed into one fold row."""
 
@@ -113,7 +111,7 @@ _ACTIVITY_COLUMNS = ("When", "Repo", "Verb", "Detail")
 
 @dataclass(frozen=True, slots=True)
 class Fold:
-    """The fold row under a repo whose worktrees outnumber the cap."""
+    """The fold row under a repo with more worktrees than ``worktree_limit``."""
 
     family: Path
     total: int
@@ -134,8 +132,7 @@ def cap_worktrees(
 ) -> list[Row | Fold]:
     """Fold each repo's worktrees down to the ``limit`` most recently active.
 
-    A repo with thirty worktrees fills the screen on its own, so the rest are
-    collapsed into one fold row that shows their count. A family in
+    The rest are collapsed into one fold row that shows their count. A family in
     ``expanded`` keeps every row and gets a fold row that collapses it again.
     """
     painted: list[Row | Fold] = []
@@ -173,7 +170,7 @@ def _families(rows: Sequence[Row]) -> list[tuple[Path, list[Row]]]:
 def _most_recent(rows: Sequence[Row], limit: int) -> list[Row]:
     """Return the ``limit`` rows that were active most recently.
 
-    Chosen by ``active_at`` rather than by position, so the cap keeps the same
+    Chosen by ``active_at`` rather than by position, so ``limit`` keeps the same
     worktrees under the name sort as under the most-recently-active sort.
     ``nlargest`` breaks ties the way a stable sort does, so equal timestamps
     keep the order the family was listed in.
@@ -195,6 +192,9 @@ def filter_rows(
 
     ``name`` is matched case-insensitively against the row's full label, so a
     worktree is reachable by its own directory and by the repo it belongs to.
+    ``behind_only`` keeps a repo whose default or checked-out branch is behind
+    origin. ``prs_only`` counts the user's own pull requests, not the
+    review-requested ones. ``since`` is a unix time compared with ``active_at``.
     """
     kept = list(rows)
     if name:
@@ -217,6 +217,8 @@ def filter_rows(
 
 def sort_rows(rows: Sequence[Row], order: str) -> list[Row]:
     """Return the rows in the named order, most interesting first.
+
+    ``order`` is one of :data:`_SORTS`; any other value sorts as ``recent``.
 
     Every order ends in :func:`cboard2.board.group_families`, so a repo and its
     worktrees are rendered together as one family wherever the sort put them.
@@ -312,8 +314,8 @@ origin, cyan for ahead and for the PR count, magenta for behind the upstream.
 def _origin_color(key: str) -> str:
     """Return the color for an origin key, hashing each distinct key once.
 
-    ``remote.origin`` moves only on the 300s remote read, so the same handful
-    of keys comes back on every row of every render.
+    ``remote.origin`` changes only when a repo is first named or on a remote read, so
+    the same handful of keys comes back on every row of every render.
     """
     return _ORIGIN_COLORS[crc32(key.encode()) % len(_ORIGIN_COLORS)]
 
@@ -395,7 +397,6 @@ def pr_content(pr: PullRequest, now: float) -> Content:
 
 
 def _joined(lines: Iterable[Content]) -> Content:
-    """Stack rendered lines into one block."""
     return Content("\n").join(lines)
 
 
@@ -412,8 +413,8 @@ def _linkable(url: str) -> bool:
 def active_text(row: Row, now: float) -> Text:
     """Render when the repo was last active, and how old a dormant reading is.
 
-    A dormant repo is polled once every four hours, so its row would otherwise
-    read as current when it is not.
+    A dormant repo is polled once per ``dormant_interval``, so its row would
+    otherwise read as current when it is not.
     """
     label = relative(now - row.active_at)
     if not row.state.dormant:
@@ -467,7 +468,7 @@ def column_widths(cells: Sequence[tuple[str, tuple[Text, ...]]]) -> list[int]:
     """Return the width each column needs for ``cells``, header included.
 
     Textual grows an auto-width column when a row is added and leaves it alone
-    when a cell is overwritten, so :meth:`TuiApp.write_changed` compares
+    when a cell is overwritten, so :meth:`CboardApp.write_changed` compares
     against these to find when a cell no longer fits.
     """
     widths = [cell_len(label) for label in _COLUMNS]
@@ -522,9 +523,9 @@ def cursor_key(table: DataTable[str | Text]) -> str | None:
 def restore_cursor(table: DataTable[str | Text], key: str | None) -> None:
     """Move the cursor back to ``key``, or leave it alone if that row is gone.
 
-    A repo can be filtered out or deleted between two renders, and placing the
-    cursor on whatever now occupies that position is better than not rendering.
-    ``scroll=False`` keeps the viewport where the user left it.
+    A repo can be filtered out or deleted between two renders, and leaving the
+    cursor on the top row, where clearing the table put it, is better than not
+    rendering. ``scroll=False`` keeps the viewport where the user left it.
     """
     if key is None:
         return
@@ -654,7 +655,7 @@ class DetailScreen(ModalScreen[None]):
         return Content.assemble(label, "  ", self._default_line())
 
     def _default_line(self) -> Content:
-        """Return the origin's word on this repo's default branch, without the label."""
+        """Return whether the default branch is behind origin, without the label."""
         remote = self._row.remote
         if remote.behind_default:
             return Content.assemble(
@@ -807,7 +808,11 @@ class ActivityScreen(ModalScreen[None]):
 
 
 class CboardApp(App[None]):
-    """Live dashboard of every repo under the configured roots."""
+    """Live dashboard of every repo under the configured roots.
+
+    ``refresh_interval`` is the number of seconds between polls. ``config_file`` is
+    the file ``D`` writes to, and defaults to :func:`cboard2.config.config_path`.
+    """
 
     TITLE = "cboard2"
 
@@ -854,6 +859,7 @@ class CboardApp(App[None]):
         self,
         board: Board,
         *,
+        # Also fixed text in action_toggle_dormant and configwrite._ABSENT_BLOCK.
         refresh_interval: float = 2.0,
         clock: Callable[[], float] = time.time,
         config_file: Path | None = None,
@@ -903,10 +909,11 @@ class CboardApp(App[None]):
     def poll(self, *, force: bool = False, rescan: bool = False) -> None:
         """Read git in a worker thread, then hand the rows back to the UI.
 
-        ``exclusive`` drops a poll still running when the next poll starts, so
-        a slow disk cannot queue up polls behind each other. Walking the
-        roots happens in here too, which is why it must not run on the UI
-        thread.
+        ``exclusive`` cancels a poll still running when the next poll starts. Its
+        thread runs to the end, and :func:`worker_cancelled` keeps its rows from
+        replacing the newer ones. Walking the roots happens in here too, which is
+        why it must not run on the UI thread. ``force`` and ``rescan`` are passed to
+        :meth:`cboard2.board.Board.refresh`.
         """
         try:
             rows = self._board.refresh(force=force, rescan=rescan)
@@ -919,11 +926,12 @@ class CboardApp(App[None]):
 
     @work(thread=True, exclusive=True, group="remote")
     def poll_remote(self, *, force: bool = False) -> None:
-        """Read GitHub in its own worker, then poll so the rows pick it up.
+        """Read the origins in its own worker, then poll so the rows pick it up.
 
-        A separate group from ``poll`` on purpose: the two gh calls take
+        A separate group from ``poll`` on purpose: the network calls take
         seconds, and sharing the exclusive poll worker would freeze the table
-        for that long every interval.
+        for that long every interval. ``force`` reads again before
+        ``remote_interval`` has elapsed.
         """
         try:
             changed = self._board.read_remote(force=force)
@@ -944,10 +952,9 @@ class CboardApp(App[None]):
     def apply_rows(self, rows: Sequence[Row]) -> None:
         """Store the newest rows, drop those of repos removed from disk, render again.
 
-        ``rows`` arrive in :meth:`cboard2.board.Board.refresh` order: sorted on
-        ``active_at``, newest first, with each family grouped. The
-        most-recently-active sort reuses that order rather than repeating it, so a
-        caller that passes rows in some other order gets them rendered in that order.
+        ``rows`` have to be in :meth:`cboard2.board.Board.refresh` order: the
+        most-recently-active sort keeps the order they arrive in, as
+        :meth:`visible_rows` explains.
         """
         self._rows = list(rows)
         self.forget_absent()
@@ -971,7 +978,7 @@ class CboardApp(App[None]):
         The most-recently-active sort is skipped rather than run:
         :meth:`Board.refresh` already sorted on ``active_at`` and grouped the
         families, and :func:`filter_rows` only drops rows, which leaves both
-        intact. The other two orders re-sort, so they group again.
+        intact. Every other order re-sorts, so it groups again.
         """
         _, window = _WINDOWS[self._window_index]
         since = None if window is None else self._clock() - window
@@ -991,11 +998,9 @@ class CboardApp(App[None]):
     def render_rows(self) -> None:
         """Write the changed cells, and rebuild only when the row set changes.
 
-        A rebuild is the only way to change row order, and it re-applies the
-        most-recently-active sort — which moves every row and makes the list unreadable
-        while someone is working in a repo. Writing a cell in place leaves
-        row positions unchanged, so order refreshes on an explicit key or when a
-        repo is added to or removed from the visible rows.
+        A rebuild is the only way to change row order, and it can move every row
+        while someone is reading the list. So the order refreshes only on an
+        explicit key or when a repo is added to or removed from the visible rows.
         """
         try:
             table = cast("DataTable[str | Text]", self.query_one(DataTable))
@@ -1051,13 +1056,13 @@ class CboardApp(App[None]):
         table: DataTable[str | Text],
         cells: Sequence[tuple[str, tuple[Text, ...]]],
     ) -> None:
-        """Overwrite only the cells whose text differs from what was rendered.
+        """Overwrite only the cells whose text or style differs from what was rendered.
 
         A cell wider than its column asks for the width back: the table opens
-        before the first remote read, so ``PR`` starts at the width of ``?``
-        and every reading after it would be cut to one character. The ask is
-        limited to cells that grew, because a narrower one sends Textual over
-        every cell in the column, and the two age columns shorten on the poll.
+        before the first remote read, so ``PR`` starts at the width of its header
+        and every longer reading after it would be cut. The ask is limited to
+        cells that grew, because a narrower one sends Textual over every cell in
+        the column, and the age columns shorten on the poll.
         """
         columns = list(table.columns)
         for key, row in cells:
@@ -1072,7 +1077,11 @@ class CboardApp(App[None]):
                 table.update_cell(key, columns[index], cell, update_width=grew)
 
     def status_text(self, visible: int, folded: int = 0) -> str:
-        """Describe what the table is showing, for the header's subtitle."""
+        """Describe what the table is showing, for the header's subtitle.
+
+        ``visible`` is the number of repo rows shown and ``folded`` the number of
+        worktrees collapsed out of view.
+        """
         label, _ = _WINDOWS[self._window_index]
         parts = [f"{visible}/{len(self._rows)} repos", f"sort: {self._sort}"]
         active = [
@@ -1112,7 +1121,7 @@ class CboardApp(App[None]):
         self.render_rows()
 
     def action_toggle_behind(self) -> None:
-        """Show only repos whose default branch has commits not pulled yet."""
+        """Show only repos whose default or checked-out branch is behind its origin."""
         self._behind_only = not self._behind_only
         self._reorder = True
         self.render_rows()
@@ -1164,7 +1173,7 @@ class CboardApp(App[None]):
     def action_pull_default(self) -> None:
         """Check out the selected repo's default branch and pull it.
 
-        No prompt: ``P`` and ``A`` are the two keys in the dashboard that write
+        No prompt: ``P`` and ``A`` are the only keys in the dashboard that write
         to a repo, and this one runs on the row under the cursor.
         """
         row = self.selected_row()
@@ -1185,15 +1194,12 @@ class CboardApp(App[None]):
     def action_pull_behind(self) -> None:
         """Bring the visible repos whose default branch is behind up to date.
 
-        ``behind_default`` is the same reading ``b`` filters on, so a repo it
-        says nothing about is left alone: a dashboard whose remote reads are off
-        or have not finished yet pulls nothing rather than every repo it lists.
+        ``behind_default`` is one of the two markers ``b`` filters on, so a repo
+        behind only on its checked-out branch is left alone. So is a repo with no
+        finished remote read, rather than pulling every repo the dashboard lists.
 
-        The checkout is left alone (``move=False``). ``behind_default`` is
-        about the default branch and not about whatever is checked out, so this
-        key used to check out the default branch in a screenful of repos,
-        replacing the branch the user had checked out, open pull request and
-        all.
+        ``move=False`` keeps the branch the user has checked out: ``behind_default``
+        is about the default branch, and one keypress covers every visible repo.
         """
         behind = [row for row in self.visible_rows() if row.remote.behind_default]
         if not behind:
@@ -1261,16 +1267,15 @@ class CboardApp(App[None]):
             self.pull(path, branch, move=move)
 
     def pull_step(self, path: Path, step: str) -> None:
-        """Name the git step ``path`` has reached, in the header subtitle.
-
-        A pull can wait for minutes on a slow origin, and until this the
-        dashboard said only that one was running.
-        """
+        """Name the git step ``path`` has reached, in the header subtitle."""
         self._pull_steps[path] = step
         self.render_rows()
 
     def pulled(self, path: Path, outcome: Outcome) -> None:
-        """Report what the pull did and repoll, so the row shows the new state."""
+        """Report what the pull did, and poll after a success to show the new state.
+
+        Also starts the next queued pull.
+        """
         self._pulling.discard(path)
         self._pulls_running.discard(path)
         if self._pull_steps.pop(path, None) is not None:
@@ -1284,7 +1289,7 @@ class CboardApp(App[None]):
         self.poll()
 
     def selected_row(self) -> Row | None:
-        """Return the row under the cursor, or None when there is no row."""
+        """Return the row under the cursor, or None when it is on no repo row."""
         try:
             table = cast("DataTable[str | Text]", self.query_one(DataTable))
         except NoMatches:
@@ -1352,7 +1357,7 @@ class CboardApp(App[None]):
         self.push_screen(ActivityScreen(self._board, clock=self._clock))
 
     def toggle_fold(self, family: Path) -> None:
-        """Render every worktree of ``family``, or collapse it back to the cap."""
+        """Render every worktree of ``family``, or at most ``worktree_limit`` again."""
         if family in self._expanded:
             self._expanded.discard(family)
         else:

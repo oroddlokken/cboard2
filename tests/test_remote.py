@@ -88,7 +88,7 @@ class FakeGit:
 
 
 class FakeGh:
-    """A gh runner returning canned output for the three calls the reader makes.
+    """A gh runner returning canned output for each gh call the reader makes.
 
     ``review`` defaults to an empty result rather than to ``prs``: most tests
     are about the authored search, and echoing it back would put the same PR
@@ -458,7 +458,7 @@ def test_a_repo_without_the_default_branch_locally_is_not_behind(
 
 
 def test_a_pull_clears_behind_without_another_network_call(tmp_path: Path) -> None:
-    """The bug this guards: a pull must not wait out the network interval."""
+    """A pull must not wait out the network interval."""
     repo = _repo(tmp_path, "one")
     answers: dict[str, str | None] = {
         "remote": "https://github.com/acme/one.git\n",
@@ -1259,7 +1259,11 @@ def test_moving_off_the_merged_branch_clears_it_before_the_next_read(
 def _branch_git(
     repo: Repo, *, branch: str = "fix", merge_base: str | None = None
 ) -> FakeGit:
-    """Build a runner for a repo with ``branch`` checked out and ``main`` current."""
+    """Build a runner for a repo with ``branch`` checked out.
+
+    ``main`` is at the origin tip, unless it is the ``branch`` itself: that one is at
+    ``LOCAL_SHA``.
+    """
     return FakeGit(
         {
             repo.path: {
@@ -1895,7 +1899,6 @@ def test_prime_reads_the_local_refs_once(tmp_path: Path) -> None:
 
 
 def test_the_worker_count_matches_the_measurement_in_the_docstring() -> None:
-    """The pool runs at the count RemoteReader's docstring measured."""
     assert RemoteReader.__doc__ is not None
     assert f"at {REMOTE_MAX_WORKERS} workers" in RemoteReader.__doc__
 
@@ -1941,12 +1944,12 @@ def test_a_probe_past_the_timeout_does_not_block_the_batch(
 
 
 def test_the_independent_read_phases_overlap(tmp_path: Path) -> None:
-    """The two local git batches and the two PR searches run at once.
+    """The origin and ref batches and the PR searches run at once.
 
-    The barrier only clears when all four are in flight, so a sequential read
+    The barrier only clears when all of them are in flight, so a sequential read
     breaks it rather than passing. ``worktree list`` is left out: it shares a
     pool task with ``for-each-ref`` and runs after it, so it would wait at a
-    barrier the other three have already passed.
+    barrier the other calls have already passed.
     """
     repo = _repo(tmp_path, "one")
     at_once = threading.Barrier(4)
@@ -1993,7 +1996,6 @@ def test_a_pr_timestamp_needs_an_offset(updated: str, expected: float | None) ->
 
 
 def _search_results(count: int) -> str:
-    """Build a search result set of ``count`` pull requests, all on one repo."""
     return json.dumps([_pr("acme/one", number) for number in range(1, count + 1)])
 
 
@@ -2079,7 +2081,7 @@ def test_prime_serves_the_stored_truncation_flags(tmp_path: Path) -> None:
 
 
 def test_an_unchanged_second_poll_runs_no_local_git_batch(git_repo: Path) -> None:
-    """The ref mark check this tests: an idle repo list must not respawn git each 2s."""
+    """An idle repo list must not respawn git every 2s."""
     repo = Repo(path=git_repo, name="repo", dormant=False)
     git = FakeGit(
         {

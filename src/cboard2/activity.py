@@ -1,17 +1,12 @@
 """Recent activity per repo, read from git's own reflog.
 
-This is what replaces a Claude Code hook. The reflog already records every HEAD
-movement with a timestamp and a verb, for every repo on disk, going back as
-far as git's expiry settings — so activity is read retroactively rather than
-captured as it happens.
+The reflog already records every HEAD movement with a timestamp and a verb, going
+back as far as git's expiry settings.
 
-Re-reading 100 reflogs on every poll would be waste, so a repo's reflog is
-read only when the mtime of ``logs/HEAD`` has changed: a HEAD movement always
-writes that file, and nothing else does.
-
-The mtime check has nothing stored on the first poll, when every repo needs its
-reflog read, so those reads run across a thread pool. Measured on the author's
-machine: 75 repos in 0.12s, against 0.61s one after another.
+A repo's reflog is read only when the mtime of ``logs/HEAD`` has changed: a HEAD
+movement always writes that file, and nothing else does. On the first poll every
+repo needs its reflog read, so those reads run across a thread pool. Measured on
+the author's machine: 75 repos in 0.12s, against 0.61s one after another.
 """
 
 from __future__ import annotations
@@ -52,7 +47,11 @@ _BRANCH_ARGS = (
 
 @dataclass(frozen=True, slots=True)
 class Entry:
-    """One HEAD movement in one repo."""
+    """One HEAD movement in one repo.
+
+    ``at`` is a unix time in seconds. ``verb`` and ``detail`` are what
+    :func:`split_message` returns, and ``sha`` is abbreviated.
+    """
 
     at: float
     repo_path: Path
@@ -64,7 +63,7 @@ class Entry:
 
 @dataclass(frozen=True, slots=True)
 class Branch:
-    """A local branch and the age of its tip."""
+    """A local branch, with its tip's commit time in unix seconds and its subject."""
 
     name: str
     committed_at: float
@@ -93,9 +92,8 @@ class ActivityReader:
     def prime(self, repos: Sequence[Repo]) -> None:
         """Read the reflogs that moved since last time, all at once.
 
-        :meth:`entries` reads one repo per call, so a caller looping over 75
-        repos with a cold cache waits through 75 ``git reflog`` processes in a
-        row. Call this first and the loop finds every answer cached.
+        Call this before a loop over :meth:`entries`, which reads one repo per call
+        and would otherwise run its ``git reflog`` processes one after another.
         """
         stale = [pair for pair in map(self._staleness, repos) if pair is not None]
         if not stale:
@@ -125,6 +123,7 @@ class ActivityReader:
 
     def entries(self, repo: Repo) -> list[Entry]:
         """Return ``repo``'s reflog entries, newest first, re-reading if it moved."""
+        # Taken before the read, so a HEAD movement during it is read on the next poll.
         mtime = log_mtime(repo.path)
         if mtime is None:
             return []
@@ -187,7 +186,10 @@ def read_reflog(repo: Repo, runner: GitRunner = run_git) -> list[Entry]:
 
 
 def branches(root: Path, runner: GitRunner = run_git) -> list[Branch]:
-    """Return local branches, most recently committed first."""
+    """Return local branches, most recently committed first.
+
+    Empty when there are none and when the git call failed.
+    """
     out = runner(root, _BRANCH_ARGS)
     if not out:
         return []
@@ -263,7 +265,8 @@ def split_message(message: str) -> tuple[str | None, str]:
     The verb is the first word before the colon, which collapses
     ``commit (initial)``, ``commit (amend)`` and ``pull --rebase`` onto
     ``commit``, ``commit`` and ``pull``. It is lowercased because git writes
-    ``Branch: renamed ...`` with a capital and every other verb without one.
+    ``Branch: renamed ...`` with a capital and every other verb without one. It is
+    None when there is no word before the colon.
     """
     head, sep, tail = message.partition(":")
     words = (head if sep else message).split()

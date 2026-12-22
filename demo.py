@@ -2,10 +2,10 @@
 
     uv run python demo.py
 
-Nothing here reads git or GitHub: the 61 rows are built in this file, so a
+Nothing here reads git or GitHub: the rows are built in this file, so a
 screenshot shows the same repos on any machine and no private repo name appears
-in an image. Three module attributes in :mod:`cboard2.tui` would still check the
-filesystem or run git, and are replaced below for the run.
+in an image. The module attributes in :mod:`cboard2.tui` that would still check the
+filesystem or run git are replaced in :func:`main` for the run.
 
 Every key works — the filters, the sort and window cycles, the detail modal on
 enter and the activity feed on ``a``. ``D`` writes to a throwaway config file
@@ -63,7 +63,6 @@ def _pr(
     draft: bool = False,
     checks: str = "passing",
 ) -> PullRequest:
-    """Build one open pull request on ``slug``."""
     return PullRequest(
         number=number,
         title=title,
@@ -82,7 +81,7 @@ def _answered(
     prs: tuple[PullRequest, ...] = (),
     review_prs: tuple[PullRequest, ...] = (),
 ) -> RemoteState:
-    """Return a remote reading where both GitHub calls answered for ``name``.
+    """Return a remote reading where every GitHub call answered for ``name``.
 
     ``behind_branch`` names a checked-out branch whose copy on the origin has
     moved on, which the Remote column reports ahead of the default branch.
@@ -160,7 +159,7 @@ def _row(
     remote: RemoteState = UNKNOWN,
     main_git_dir: Path | None = None,
 ) -> Row:
-    """Build one row as if the pollers had read this repo ``ago`` seconds back."""
+    """Build one row, active ``ago`` and polled ``polled_ago`` seconds back."""
     dirty = staged + unstaged + untracked + unmerged
     state = RepoState(
         path=DEMO_ROOT / name,
@@ -190,7 +189,7 @@ def _row(
 
 
 def _featured(now: float) -> list[Row]:
-    """Return the repos worth putting at the top of a screenshot, one per state."""
+    """Return the repos worth putting at the top of a screenshot, in a mix of states."""
     orbit = _answered(
         "orbit-web",
         prs=(
@@ -902,7 +901,7 @@ def _rest(now: float) -> list[Row]:
 
 
 def demo_rows(now: float) -> list[Row]:
-    """Return all 61 invented repos, newest activity first."""
+    """Return every invented repo, newest activity first."""
     rows = _featured(now) + _rest(now)
     return sorted(rows, key=lambda row: -row.active_at)
 
@@ -1026,7 +1025,7 @@ def _demo_pull(root: Path, **_kwargs: object) -> Outcome:
 
 
 def main() -> None:
-    """Patch the three disk-reading attributes, then run the dashboard."""
+    """Patch the attributes that read the disk or run git, then run the dashboard."""
     tui.Path = _Present
     tui.branches = _demo_branches
     tui.pull_default = _demo_pull

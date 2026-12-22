@@ -2,14 +2,12 @@
 set -euo pipefail
 
 # Fails when the source distribution (sdist) contains anything but the package
-# and its docs. pyproject.toml's [tool.hatch.build.targets.sdist] include-list
-# is what keeps the sdist small, and nothing else catches that section being
-# loosened until the release has shipped.
-#
-# The entry check matters as much as the size one. hatchling reads the root
-# .gitignore alone, so a directory a tool gitignores from inside itself is
-# invisible to git status and is still included in the sdist.
+# and its docs, or is over MAX_BYTES. The include-list under
+# [tool.hatch.build.targets.sdist] in pyproject.toml is what keeps the sdist
+# small, and nothing else catches that section being loosened until the release
+# has shipped. The comment there says why git status does not show the problem.
 
+# Below the 1.29 MiB the sdist had when it included assets/cboard2.png and .dogcats.
 MAX_BYTES=$((1024 * 1024))
 
 # Every top-level name the sdist may contain. hatchling adds PKG-INFO,

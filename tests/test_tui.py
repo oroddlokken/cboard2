@@ -550,7 +550,7 @@ async def test_pressing_s_reorders_the_rows(tmp_path: Path) -> None:
 
 
 class RecordingApp(CboardApp):
-    """The dashboard, with its notifications captured instead of shown.
+    """The dashboard, with a copy of each notification kept in ``told``.
 
     Toasts do not mount under ``run_test()``, so overriding ``notify`` is the
     only way to see what the dashboard told the user.
@@ -569,7 +569,7 @@ class RecordingApp(CboardApp):
         timeout: float | None = None,
         markup: bool = True,
     ) -> None:
-        """Record the message rather than raising a toast."""
+        """Record the message, then notify as the dashboard does."""
         self.told.append(message)
         super().notify(
             message,
@@ -784,8 +784,6 @@ def _record_notes(
     notes: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Collect the dashboard's notifications instead of showing them."""
-
     def note(message: object, **_kwargs: object) -> None:
         notes.append(str(message))
 
@@ -797,8 +795,6 @@ def _record_severities(
     severities: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Collect the severity of each notification the dashboard raises."""
-
     def note(_message: object, **kwargs: object) -> None:
         severities.append(str(kwargs.get("severity", "information")))
 
@@ -811,8 +807,6 @@ def _record_both(
     severities: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Collect each notification's message and its severity."""
-
     def note(message: object, **kwargs: object) -> None:
         notes.append(str(message))
         severities.append(str(kwargs.get("severity", "information")))
@@ -963,7 +957,6 @@ def test_pr_column_counts_drafts_apart() -> None:
 
 
 def _column_width(app: CboardApp, label: str) -> int:
-    """Return the content width of the column headed ``label``."""
     column = list(_table(app).columns.values())[_COLUMNS.index(label)]
     return column.content_width
 
@@ -1198,10 +1191,10 @@ def test_a_pr_with_no_url_is_not_linked() -> None:
     ["A change", "Hybrid søk", "Fix [WIP] parsing", "Don't break", "a=b:c"],
 )
 def test_a_pr_line_parses_through_textuals_markup(title: str) -> None:
-    """A Static renders through Textual's parser, not Rich's.
+    """A title is shown as typed, whatever characters it contains.
 
-    An unquoted link value passed Rich and crashed Textual on the colon in
-    ``https:``, so the parser under test has to be the one the widget uses.
+    The link value is quoted because Textual crashed on the colon in ``https:``
+    without quotes. This test does not run that parser.
     """
     pr = PullRequest(
         number=7,
@@ -1653,7 +1646,6 @@ def _family(count: int, *, newest: float = 1000.0) -> list[Row]:
 
 
 def _names(painted: list[Row | Fold]) -> list[str]:
-    """Return the repo names rendered, leaving the fold rows out."""
     return [entry.state.name for entry in painted if isinstance(entry, Row)]
 
 
@@ -2163,10 +2155,7 @@ async def test_a_pull_that_raises_releases_the_path_and_notifies(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the release, the path would stay in ``_pulling``.
-
-    Every later pull of that repo would then be skipped.
-    """
+    """A path left in ``_pulling`` would block every later pull of that repo."""
 
     def exploding_pull(_root: Path, **_kwargs: object) -> Outcome:
         message = "git blew up"
@@ -2204,7 +2193,7 @@ async def test_pulls_past_the_cap_wait_their_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Six repos, four workers: the rest run as the earlier ones finish."""
+    """More repos than workers: the rest run as the earlier ones finish."""
     started = threading.Semaphore(0)
     release = threading.Event()
     counter = threading.Lock()
