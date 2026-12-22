@@ -54,7 +54,7 @@ CANDIDATE_BRANCHES = ("main", "master")
 """Tried in order when neither the origin nor ``origin/HEAD`` names the branch."""
 
 ORIGIN = "origin"
-"""The remote every fetch here names. cboard2 reads no other."""
+"""The remote every fetch and pull here names. cboard2 reads no other."""
 
 _PULL_ENV = {"GIT_TERMINAL_PROMPT": "0"}
 """Makes a fetch that needs credentials fail instead of prompting.
@@ -151,7 +151,7 @@ def pull_default(
             return aside
 
     on_step("fetching")
-    fetched = runner(root, ("fetch", "--prune"))
+    fetched = runner(root, ("fetch", "--prune", ORIGIN))
     if not fetched.ok:
         return Outcome(ok=False, message=_reason("fetch failed", fetched))
 
@@ -349,9 +349,9 @@ def _pull(
     before = _head_sha(root, runner)
     # Not `git status`: it also lists untracked files, which do not stop a rebase.
     clean = runner(root, ("diff", "--quiet", "HEAD")).ok
-    args = ("pull", "--rebase") if clean else ("pull", "--ff-only")
+    how = "--rebase" if clean else "--ff-only"
     on_step(f"pulling {branch}")
-    step = runner(root, args)
+    step = runner(root, ("pull", how, ORIGIN, branch))
 
     if not step.ok:
         return Outcome(ok=False, message=_reason("pull failed", step), branch=branch)

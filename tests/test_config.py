@@ -41,6 +41,15 @@ def test_missing_file_yields_defaults(tmp_path: Path) -> None:
     assert config.worktree_limit == 5
 
 
+def test_a_config_that_cannot_be_read_is_an_error(tmp_path: Path) -> None:
+    """Only an absent file means defaults; a directory stands in for any other."""
+    target = tmp_path / "config.toml"
+    target.mkdir()
+
+    with pytest.raises(ConfigError, match="could not be read"):
+        load_config(target)
+
+
 def test_reads_the_remote_keys(tmp_path: Path) -> None:
     target = _write(tmp_path, 'remote = false\nremote_interval = "10m"\n')
 

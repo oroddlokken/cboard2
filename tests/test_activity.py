@@ -20,6 +20,7 @@ from cboard2.activity import (
 from cboard2.discovery import Repo
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     import pytest
@@ -161,6 +162,26 @@ def test_feed_honors_since_and_limit(git_repo: Path) -> None:
 
     assert len(reader.feed(repos, since=1788524100.0)) == 2
     assert len(reader.feed(repos, limit=1)) == 1
+
+
+def test_a_busy_repo_leaves_room_for_the_others(git_repo: Path, tmp_path: Path) -> None:
+    """The quiet repo's one entry is older than everything in the busy repo."""
+    quiet = tmp_path / "quiet"
+    shutil.copytree(git_repo, quiet)
+    lines = _REFLOG.splitlines(keepends=True)
+
+    def runner(root: Path, args: Sequence[str]) -> str | None:
+        if args[0] != "reflog":
+            return None
+        return lines[-1] if root == quiet else "".join(lines)
+
+    reader = ActivityReader(runner=runner)
+    repos = [_repo(git_repo), _repo(quiet)]
+
+    feed = reader.feed(repos, limit=2)
+
+    assert {entry.repo_path for entry in feed} == {git_repo, quiet}
+    assert len(reader.feed(repos, limit=3)) == 3
 
 
 def test_forget_absent_drops_the_cache(git_repo: Path) -> None:

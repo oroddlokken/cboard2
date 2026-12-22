@@ -17,6 +17,7 @@ from __future__ import annotations
 import tempfile
 import time
 from pathlib import Path
+from zlib import crc32
 
 from cboard2 import tui
 from cboard2.activity import Branch, Entry
@@ -50,7 +51,7 @@ _FILENAMES = (
 
 def _sha(seed: str) -> str:
     """Return a stable seven-character hex string for ``seed``."""
-    return f"{abs(hash(seed)):08x}"[:7]
+    return f"{crc32(seed.encode()):08x}"[:7]
 
 
 def _pr(

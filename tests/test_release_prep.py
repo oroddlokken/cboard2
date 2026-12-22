@@ -187,6 +187,25 @@ class TestRemoteOnlyBranch:
         assert result.returncode == 0, result.stdout + result.stderr
         assert git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
 
+    def test_a_new_release_branch_starts_from_main(
+        self,
+        remote_and_clone: tuple[Path, Path],
+        gh_stub: Path,
+    ) -> None:
+        """A run started on another branch must not release that branch's commits."""
+        _remote, repo = remote_and_clone
+        git(repo, "checkout", "-q", "-b", "feature")
+        (repo / "feature.txt").write_text("feature\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "Unreleased work")
+
+        result = _run_script(repo, gh_stub, ["-W", "--skip-checks", "9.9.5"])
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        released = git(repo, "ls-tree", "--name-only", "release/v9.9.5")
+        assert "feature.txt" not in released
+        assert git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip() == "feature"
+
 
 class TestRejectedBranchPush:
     """A branch push the remote refuses must not leave a tag behind."""

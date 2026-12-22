@@ -150,21 +150,42 @@ class ActivityReader:
         """Merge every repo's entries into one newest-first feed.
 
         ``since`` drops entries older than that timestamp; ``limit`` caps the
-        result after the merge, so one busy repo cannot crowd out the rest of a
-        short window.
+        result after the merge. Every repo gets an even share of it first, so one
+        busy repo cannot crowd out the rest of a short window. Room a quiet repo
+        leaves over goes to the newest entries of the others.
         """
         self.prime(repos)
-        merged = [entry for repo in repos for entry in self.entries(repo)]
-        if since is not None:
-            merged = [entry for entry in merged if entry.at >= since]
+        per_repo = [
+            [
+                entry
+                for entry in self.entries(repo)
+                if since is None or entry.at >= since
+            ]
+            for repo in repos
+        ]
+        share = _even_share([len(entries) for entries in per_repo], limit)
+        kept = [entry for entries in per_repo for entry in entries[:share]]
+        rest = [entry for entries in per_repo for entry in entries[share:]]
+        rest.sort(key=lambda entry: entry.at, reverse=True)
+        merged = kept + rest[: limit - len(kept)]
         merged.sort(key=lambda entry: entry.at, reverse=True)
-        return merged[:limit]
+        return merged
 
     def forget_absent(self, repos: Iterable[Repo]) -> None:
         """Drop cached reflogs for repos no longer in the repo list."""
         listed_paths = {repo.path for repo in repos}
         for path in [key for key in self._cache if key not in listed_paths]:
             del self._cache[path]
+
+
+def _even_share(sizes: Sequence[int], limit: int) -> int:
+    """Return the most entries every repo can have without passing ``limit``."""
+    share = 0
+    while sum(min(size, share + 1) for size in sizes) <= limit and share < max(
+        sizes, default=0
+    ):
+        share += 1
+    return share
 
 
 def read_reflog(repo: Repo, runner: GitRunner = run_git) -> list[Entry]:

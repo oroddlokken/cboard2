@@ -104,7 +104,7 @@ elif git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null 2>&1; then
     git fetch --quiet origin "${BRANCH}:${BRANCH}"
     git checkout --quiet "${BRANCH}"
 else
-    git checkout --quiet -b "${BRANCH}"
+    git checkout --quiet -b "${BRANCH}" main
     REUSING_BRANCH=false
 fi
 

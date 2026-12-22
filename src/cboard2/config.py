@@ -1,9 +1,9 @@
 """Which repos cboard2 watches, how deep it looks, and which it polls rarely.
 
 Every key has a default, so an absent config file is the normal case and not an
-error. A file that is not valid TOML, or contains an unusable value, raises
-:class:`ConfigError` naming the file or the key, rather than falling back and
-hiding it.
+error. A file that cannot be read, is not valid TOML or contains an unusable
+value raises :class:`ConfigError` naming the file or the key, rather than falling
+back and hiding it.
 """
 
 from __future__ import annotations
@@ -126,13 +126,16 @@ def load_config(path: Path | None = None) -> Config:
     """Read the config file, or return :func:`default_config` if it is absent.
 
     ``path`` defaults to :func:`config_path`. Raises :class:`ConfigError` when the
-    file is not valid TOML or a key has an unusable value.
+    file cannot be read, is not valid TOML, or has a key with an unusable value.
     """
     target = path or config_path()
     try:
         raw = target.read_bytes()
-    except OSError:
+    except FileNotFoundError:
         return default_config()
+    except OSError as exc:
+        msg = f"{target} could not be read: {exc.strerror}"
+        raise ConfigError(msg) from exc
 
     try:
         data: dict[str, object] = tomllib.loads(raw.decode("utf-8"))

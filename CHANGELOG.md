@@ -5,6 +5,10 @@
 ### Fixed
 
 - **`A` no longer checks out the default branch in repos that have another branch checked out.** The behind marker is about the default branch, not about the checked-out branch, so `A` also pulled repos that had a feature branch with an open pull request checked out, and checked out `main` in them. Where the default branch is not the one checked out, `A` now runs `git fetch origin main:main`: the local `main` moves, HEAD and the working tree stay. Git rejects that refspec update when it is not a fast-forward, so when `main` has diverged, `A` shows git's rejection and `main` is not rewritten. `P` is unchanged — it names one repo the user picked, and checking it out is what they asked for.
+- **A pull always uses `origin`.** `P`, and `A` in a repo with its default branch checked out, ran `git fetch` and `git pull` without a remote, so a branch that tracks another remote was updated from that one. Both now name `origin`, which is the only remote cboard2 reads. A repo with no `origin` now fails at the fetch.
+- **A config file that cannot be read is an error.** Wrong permissions, for example, gave the default settings with no message. Only an absent file means defaults now.
+- **A changed upstream is shown at the next poll.** After `git branch -u`, the branch was still compared with its old upstream until a ref or a HEAD changed.
+- **One busy repo no longer fills the activity feed.** Every repo gets an even share of the feed's limit first, and room that is left over goes to the newest entries of the others.
 
 ### Changed
 
@@ -13,6 +17,7 @@
 
 ### Development
 
+- **`just release-prep` creates a new release branch from `main`.** It started from whatever was checked out, so a run from a feature branch included that branch's commits.
 - **Dependencies move to latest: ruff 0.17.1 and pyright 1.1.414.**
 - **CI runs on Python 3.13 and 3.15.** The 3.15 classifier is added; `requires-python` stays `>=3.13`.
 

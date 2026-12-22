@@ -430,7 +430,7 @@ async def test_an_active_at_change_does_not_move_the_row(tmp_path: Path) -> None
 
         # alpha is now the most recent, so a rebuild would put it first.
         app.apply_rows(
-            [_row("beta", active_at=100.0), _row("alpha", active_at=1_799_999_940.0)],
+            [_row("alpha", active_at=1_799_999_940.0), _row("beta", active_at=100.0)],
         )
         await pilot.pause()
         order = _keys(app)

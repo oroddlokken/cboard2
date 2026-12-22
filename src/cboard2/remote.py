@@ -481,16 +481,17 @@ def leaders(repos: Sequence[Repo]) -> list[Repo]:
     return chosen
 
 
-def ref_mark(family: Path) -> tuple[float, int, float, float] | None:
+def ref_mark(family: Path) -> tuple[float, int, float, float, float] | None:
     """Return a fingerprint of everything the two local git batches read.
 
-    ``for-each-ref refs/heads`` answers from the loose refs and ``packed-refs``;
-    ``worktree list`` answers from the worktree directory and each HEAD. Two
+    ``for-each-ref refs/heads`` answers from the loose refs, ``packed-refs`` and,
+    for each upstream, ``config``; ``worktree list`` answers from the worktree
+    directory and each HEAD. Two
     marks that compare equal mean neither batch can have a new answer, so the
     poll reuses the last one.
 
     The values are the newest branch ref's mtime, the ref entry count, the mtime of
-    ``packed-refs`` and the newest HEAD mtime.
+    ``packed-refs``, the newest HEAD mtime and the mtime of ``config``.
 
     None means the caller has to run both batches: the family has more ref
     files than :data:`REF_STAT_CAP`, or its git directory cannot be read and
@@ -502,7 +503,13 @@ def ref_mark(family: Path) -> tuple[float, int, float, float] | None:
     if found is None:
         return None
     newest, count = found
-    return newest, count, _mtime(family / "packed-refs"), _newest_head(family)
+    return (
+        newest,
+        count,
+        _mtime(family / "packed-refs"),
+        _newest_head(family),
+        _mtime(family / "config"),
+    )
 
 
 def _mtime(path: Path | str) -> float:
@@ -517,9 +524,9 @@ def _newest_ref(root: Path) -> tuple[float, int] | None:
     """Return the newest mtime and the file count under ``root``.
 
     A ref write bumps its file's mtime to now, and a branch created or deleted
-    moves the count, so the pair moves whenever ``for-each-ref`` gains a new
-    answer. Returns None past :data:`REF_STAT_CAP` rather than walking a repo
-    with thousands of branches on every 2s poll.
+    moves the count, so the pair moves whenever a branch tip does.
+    Returns None past :data:`REF_STAT_CAP` rather than walking a repo with
+    thousands of branches on every 2s poll.
     """
     newest = -1.0
     count = 0
@@ -1127,7 +1134,7 @@ class RemoteReader:
         self._read_at: float | None = None
         self._ancestry: dict[tuple[Path, str, str], bool] = {}
         self._origin_urls: dict[Path, str | None] = {}
-        self._ref_marks: dict[Path, tuple[float, int, float, float]] = {}
+        self._ref_marks: dict[Path, tuple[float, int, float, float, float]] = {}
         self._ref_reads: dict[Path, tuple[str, dict[str, str]]] = {}
 
     @property
@@ -1630,7 +1637,7 @@ class RemoteReader:
     def _ref_moved(
         self,
         family: Path,
-        marks: Mapping[Path, tuple[float, int, float, float] | None],
+        marks: Mapping[Path, tuple[float, int, float, float, float] | None],
     ) -> bool:
         """Return whether ``family`` has to run both git batches again.
 

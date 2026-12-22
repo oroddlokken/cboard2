@@ -2131,6 +2131,15 @@ def test_a_moved_ref_reruns_the_local_git_batches(git_repo: Path) -> None:
     assert len(git.calls) > settled
 
 
+def test_a_changed_upstream_moves_the_ref_mark(git_repo: Path) -> None:
+    """``git branch -u`` writes the config and no ref."""
+    before = ref_mark(git_repo / ".git")
+    config = git_repo / ".git" / "config"
+    os.utime(config, (time.time() + 5, time.time() + 5))
+
+    assert ref_mark(git_repo / ".git") != before
+
+
 def test_a_family_with_no_git_directory_has_no_ref_mark(tmp_path: Path) -> None:
     """A path the mark cannot stat has to run both batches every poll."""
     assert ref_mark(tmp_path / "missing" / ".git") is None

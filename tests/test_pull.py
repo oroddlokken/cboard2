@@ -104,14 +104,16 @@ def _answers(**overrides: Step) -> dict[tuple[str, ...], Step]:
     """Build the calls a plain happy run makes, before any override."""
     base: dict[tuple[str, ...], Step] = {
         ("rev-parse", "--git-dir"): _out(".git"),
-        ("fetch", "--prune"): OK,
+        ("fetch", "--prune", "origin"): OK,
         _ORIGIN_HEAD: _out("origin/main"),
         ("show-ref", "--verify", "--quiet", "refs/remotes/origin/main"): OK,
         _HEAD: _out("feature/x"),
         ("checkout", "main"): OK,
         _CLEAN: OK,
-        ("pull", "--rebase"): _out("Successfully rebased and updated refs/heads/main."),
-        ("pull", "--ff-only"): _out("Fast-forward"),
+        ("pull", "--rebase", "origin", "main"): _out(
+            "Successfully rebased and updated refs/heads/main."
+        ),
+        ("pull", "--ff-only", "origin", "main"): _out("Fast-forward"),
         ("rev-parse", "HEAD"): _out(BEFORE_SHA),
     }
     for name, step in overrides.items():
@@ -127,9 +129,9 @@ def test_a_clean_repo_on_a_feature_branch_is_moved_and_rebased(tmp_path: Path) -
     assert outcome.ok is True
     assert outcome.branch == "main"
     assert outcome.message == "already up to date"
-    assert git.ran("fetch", "--prune")
+    assert git.ran("fetch", "--prune", "origin")
     assert git.ran("checkout", "main")
-    assert git.ran("pull", "--rebase")
+    assert git.ran("pull", "--rebase", "origin", "main")
 
 
 def test_a_repo_already_on_the_default_branch_is_not_checked_out_again(
@@ -141,7 +143,7 @@ def test_a_repo_already_on_the_default_branch_is_not_checked_out_again(
 
     assert outcome.ok is True
     assert git.ran("checkout") is False
-    assert git.ran("pull", "--rebase")
+    assert git.ran("pull", "--rebase", "origin", "main")
 
 
 def test_a_dirty_tree_pulls_fast_forward_only_and_says_so(tmp_path: Path) -> None:
@@ -150,7 +152,7 @@ def test_a_dirty_tree_pulls_fast_forward_only_and_says_so(tmp_path: Path) -> Non
     outcome = pull_default(tmp_path, runner=git)
 
     assert outcome.ok is True
-    assert git.ran("pull", "--ff-only")
+    assert git.ran("pull", "--ff-only", "origin", "main")
     assert git.ran("pull", "--rebase") is False
     assert outcome.message == (
         "already up to date, fast-forward only because the working tree has"
@@ -160,7 +162,10 @@ def test_a_dirty_tree_pulls_fast_forward_only_and_says_so(tmp_path: Path) -> Non
 
 def test_a_failed_fetch_aborts_before_any_checkout(tmp_path: Path) -> None:
     git = FakeGit(
-        {**_answers(), ("fetch", "--prune"): _err("fatal: could not read from remote")},
+        {
+            **_answers(),
+            ("fetch", "--prune", "origin"): _err("fatal: could not read from remote"),
+        },
     )
 
     outcome = pull_default(tmp_path, runner=git)
@@ -194,6 +199,7 @@ def test_a_stale_origin_head_is_repaired_once(tmp_path: Path) -> None:
         _ORIGIN_HEAD: _out("origin/develop"),
         ("show-ref", "--verify", "--quiet", "refs/remotes/origin/develop"): OK,
         ("checkout", "develop"): OK,
+        ("pull", "--rebase", "origin", "develop"): _out("Fast-forward"),
     }
 
     def runner(_root: Path, args: Sequence[str]) -> Step:
@@ -217,12 +223,12 @@ def test_a_repo_without_origin_head_falls_back_to_the_candidates(
     git = FakeGit(
         {
             ("rev-parse", "--git-dir"): _out(".git"),
-            ("fetch", "--prune"): OK,
+            ("fetch", "--prune", "origin"): OK,
             ("show-ref", "--verify", "--quiet", f"refs/heads/{candidate}"): OK,
             _HEAD: _out("feature/x"),
             ("checkout", candidate): OK,
             _CLEAN: OK,
-            ("pull", "--rebase"): _out("Already up to date."),
+            ("pull", "--rebase", "origin", candidate): _out("Already up to date."),
         },
     )
 
@@ -236,12 +242,12 @@ def test_a_candidate_only_on_the_remote_still_counts(tmp_path: Path) -> None:
     git = FakeGit(
         {
             ("rev-parse", "--git-dir"): _out(".git"),
-            ("fetch", "--prune"): OK,
+            ("fetch", "--prune", "origin"): OK,
             ("show-ref", "--verify", "--quiet", "refs/remotes/origin/main"): OK,
             _HEAD: _out("feature/x"),
             ("checkout", "main"): OK,
             _CLEAN: OK,
-            ("pull", "--rebase"): _out("Already up to date."),
+            ("pull", "--rebase", "origin", "main"): _out("Already up to date."),
         },
     )
 
@@ -250,7 +256,7 @@ def test_a_candidate_only_on_the_remote_still_counts(tmp_path: Path) -> None:
 
 def test_a_repo_with_no_nameable_default_branch_is_reported(tmp_path: Path) -> None:
     git = FakeGit(
-        {("rev-parse", "--git-dir"): _out(".git"), ("fetch", "--prune"): OK},
+        {("rev-parse", "--git-dir"): _out(".git"), ("fetch", "--prune", "origin"): OK},
     )
 
     outcome = pull_default(tmp_path, runner=git)
@@ -266,11 +272,11 @@ def test_the_github_branch_name_skips_the_lookup(tmp_path: Path) -> None:
     git = FakeGit(
         {
             ("rev-parse", "--git-dir"): _out(".git"),
-            ("fetch", "--prune"): OK,
+            ("fetch", "--prune", "origin"): OK,
             _HEAD: _out("feature/x"),
             ("checkout", "trunk"): OK,
             _CLEAN: OK,
-            ("pull", "--rebase"): _out("Already up to date."),
+            ("pull", "--rebase", "origin", "trunk"): _out("Already up to date."),
         },
     )
 
@@ -303,7 +309,10 @@ def test_a_failed_checkout_stops_before_the_pull(tmp_path: Path) -> None:
 
 def test_a_failed_pull_message_contains_gits_reason(tmp_path: Path) -> None:
     git = FakeGit(
-        {**_answers(), ("pull", "--rebase"): _err("fatal: refusing to merge")},
+        {
+            **_answers(),
+            ("pull", "--rebase", "origin", "main"): _err("fatal: refusing to merge"),
+        },
     )
 
     outcome = pull_default(tmp_path, runner=git)
@@ -371,13 +380,13 @@ def test_an_empty_origin_head_is_not_taken_as_a_branch(tmp_path: Path) -> None:
     assert find_default_branch(tmp_path, git) == "master"
 
 
-def test_a_real_repo_with_no_remote_fails_at_the_pull(git_repo: Path) -> None:
-    """A fetch in a repo with no remote exits zero, so the pull is what fails."""
+def test_a_real_repo_with_no_remote_fails_at_the_fetch(git_repo: Path) -> None:
+    """The fetch names origin; without the name git exits zero with no remote."""
     outcome = pull_default(git_repo, default_branch="main")
 
     assert outcome.ok is False
-    assert outcome.branch == "main"
-    assert outcome.message.startswith("pull failed")
+    assert outcome.message.startswith("fetch failed")
+    assert "origin" in outcome.message
 
 
 def test_run_step_reports_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -645,7 +654,7 @@ def test_move_false_falls_back_to_the_pull_when_no_branch_is_named(
     fake = FakeGit(
         {
             ("rev-parse", "--git-dir"): _out(".git"),
-            ("fetch", "--prune"): OK,
+            ("fetch", "--prune", "origin"): OK,
         },
     )
 
@@ -653,4 +662,6 @@ def test_move_false_falls_back_to_the_pull_when_no_branch_is_named(
 
     assert outcome.ok is False
     assert outcome.message == "no default branch found: no origin/HEAD, main or master"
-    assert not fake.ran("fetch", "--prune", "origin")
+    assert [call for call in fake.calls if call[0] == "fetch"] == [
+        ("fetch", "--prune", "origin"),
+    ]
