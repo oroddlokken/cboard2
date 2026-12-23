@@ -43,7 +43,8 @@ Usage: $(basename "$0") [--max-bytes N] [<sdist>]
 Check a built sdist for unexpected contents and excessive size.
 
 Arguments:
-  <sdist>         Path to the .tar.gz. Defaults to the single dist/*.tar.gz.
+  <sdist>         Path to the .tar.gz. Defaults to the single
+                  dist/cboard2-[0-9]*.tar.gz.
 
 Options:
   --max-bytes N   Size ceiling in bytes (default: ${MAX_BYTES})
@@ -63,10 +64,11 @@ done
 
 if [[ -z "$TARBALL" ]]; then
     shopt -s nullglob
-    candidates=(dist/*.tar.gz)
+    # Not dist/*.tar.gz: scripts/homebrew-bundle writes its tarball there too.
+    candidates=(dist/cboard2-[0-9]*.tar.gz)
     shopt -u nullglob
     case ${#candidates[@]} in
-        0) die "No dist/*.tar.gz found. Run 'uv build --sdist' first." ;;
+        0) die "No dist/cboard2-[0-9]*.tar.gz found. Run 'uv build --sdist' first." ;;
         1) TARBALL="${candidates[0]}" ;;
         *) die "${#candidates[@]} sdists in dist/. Name one, or clear the directory." ;;
     esac

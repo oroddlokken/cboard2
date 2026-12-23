@@ -9,17 +9,20 @@
 - **A config file that cannot be read is an error.** Wrong permissions, for example, gave the default settings with no message. Only an absent file means defaults now.
 - **A changed upstream is shown at the next poll.** After `git branch -u`, the branch was still compared with its old upstream until a ref or a HEAD changed.
 - **One busy repo no longer fills the activity feed.** Every repo gets an even share of the feed's limit first, and room that is left over goes to the newest entries of the others.
+- **A failed download during `brew upgrade` no longer replaces a working `cboard` with a broken one.** The formula installed Textual after Homebrew had linked the new version. It now installs every dependency before that (closes cboard2-579y).
 
 ### Changed
 
 - **`cboard json` renames five keys in each row's `remote` object.** `default_known`, `branch_known`, `prs_known` and `review_prs_known` are now `default_answered`, `branch_answered`, `prs_answered` and `review_prs_answered`, and `branch_remote` is now `origin_branch`: it contains the name of the checked-out branch on origin, not the name of a remote. The values are unchanged. The remote cache file is now version 6 and uses the new key names, so a cache written by an earlier version is discarded on load and the next remote read rewrites it.
 - **The Homebrew formula runs on `python@3.14`, the interpreter `dogcat` already uses.** With `python@3.13` and `python@3.14` both installed, each patch release of either left its unbottled dependents outdated, and `brew upgrade` skipped them with a warning. One interpreter means one `brew reinstall` after a bump covers all three tools. `requires-python` stays `>=3.13`.
+- **Homebrew installs the dependency versions cboard2 was tested with.** The formula installs the versions and hashes from `uv.lock`, not the newest ones on PyPI, and no longer uses packages from Homebrew's shared Python (closes cboard2-579y).
 
 ### Development
 
 - **`just release-prep` creates a new release branch from `main`.** It started from whatever was checked out, so a run from a feature branch included that branch's commits.
 - **Dependencies move to latest: ruff 0.17.1 and pyright 1.1.414.**
-- **CI runs on Python 3.13 and 3.15.** The 3.15 classifier is added; `requires-python` stays `>=3.13`.
+- **CI runs on Python 3.13, 3.14 and 3.15.** The 3.14 and 3.15 classifiers are added, and the publish workflow tests on 3.14, the version Homebrew users get; `requires-python` stays `>=3.13`.
+- **A failed publish can be rerun, and the release writes the whole Homebrew formula.** A rerun stopped at the existing tag. `scripts/homebrew-formula.rb.in` is now the source of the formula, and the tap is left unchanged when the bundle cannot be downloaded or is incomplete (closes cboard2-579y).
 
 ## 0.2.2 (2026-09-07)
 

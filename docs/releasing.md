@@ -38,23 +38,40 @@ time, when the pull request is already merged into `main`.
 
 ## Homebrew formula
 
-`publish.yml` rewrites the `url` and `sha256` fields in `Formula/cboard2.rb` in the tap repo and
-pushes the commit, so a version bump needs no hand edit and a hand edit is overwritten by the next
-release.
+`scripts/homebrew-formula.rb.in` is the source of `Formula/cboard2.rb` in the tap repo. Edit the
+template, never the file in the tap: each release writes the whole file again. A template change
+reaches Homebrew users with the next release.
 
-Hand edits cover structural changes only: a new runtime dependency, a changed entry point. Wait for
-user confirmation before making one, and say so when a CLI change requires it.
+`publish.yml` runs two scripts:
+
+1. `scripts/homebrew-bundle <tag>` builds `cboard2-homebrew-<version>.tar.gz` with the wheel and a
+   `requirements.txt` that contains the versions and hashes from `uv.lock`. It is published with the
+   GitHub release.
+2. `scripts/update-homebrew <tag> <tap checkout>` downloads the bundle, checks what it contains and
+   writes the formula. It fails before it writes anything when the download is missing or wrong.
+
+Homebrew users get the dependency versions in `uv.lock`, so a security fix in a dependency reaches
+them only through a cboard2 release. pip installs wheels only, so each runtime dependency needs a
+wheel for the formula's Python version on macOS and Linux. A dependency with a compiled extension
+module may also need `preserve_rpath` in the template, because Homebrew rewrites library IDs on
+macOS.
+
+No workflow installs the formula. After you change the template, install it from a local tap on
+macOS (`brew tap-new --no-git local/cboard2test`) and in a `homebrew/brew` container.
+`RELEASE_BASE_URL` makes `update-homebrew` read the bundle from a `file://` directory.
 
 The formula file keeps the distribution's name while the command is `cboard`, so
 `brew install oroddlokken/tap/cboard2` installs the `cboard` command and links it into Homebrew's
 `bin` directory, which is on PATH.
 
-The tap is a separate repo, `oroddlokken/homebrew-tap`. Clone it before editing rather than
-assuming a nearby directory is it.
-
 The `update-homebrew` job reads `HOMEBREW_TAP_TOKEN` from this repo's secrets — a PAT with
 `contents:write` on the tap. The publish job probes that write access ahead of the tag push, so a
 token that can only read the tap fails the release before anything is published.
+
+## Rerun a failed publish
+
+Use "Re-run failed jobs" on the publish run. The tag step accepts `vX.Y.Z` when it is already on the
+merge commit, and fails when it is on another commit.
 
 ## `just check-sdist` guards the sdist
 
