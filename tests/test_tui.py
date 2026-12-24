@@ -617,6 +617,37 @@ async def test_pressing_shift_d_writes_the_repo_into_the_config(
 
 
 @pytest.mark.asyncio
+async def test_shift_d_reports_a_dormant_key_it_cannot_edit(
+    git_repo: Path,
+    tmp_path: Path,
+) -> None:
+    config_file = tmp_path / "config.toml"
+    original = 'dormant = "/one"\n'
+    config_file.write_text(original, encoding="utf-8")
+    app = RecordingApp(
+        _board(git_repo.parent),
+        refresh_interval=NEVER,
+        config_file=config_file,
+    )
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        await pilot.pause()
+        _table(app).move_cursor(row=0)
+
+        await pilot.press("D")
+        await _settle(app)
+        await pilot.pause()
+        told = list(app.told)
+        running = app.is_running
+
+    assert any("could not write" in line for line in told)
+    assert running
+    assert config_file.read_text(encoding="utf-8") == original
+    assert app._board.config.dormant == ()  # noqa: SLF001
+
+
+@pytest.mark.asyncio
 async def test_pressing_shift_d_twice_wakes_the_repo(
     git_repo: Path,
     tmp_path: Path,

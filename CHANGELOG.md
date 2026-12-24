@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`D` shows an error when the `dormant` key in the config file cannot be edited.** The dashboard exited with an exception when the key was not a list, or the list was not closed (closes cboard2-2ivk).
+
 ## 0.3.0 (2026-12-24)
 
 ### Fixed

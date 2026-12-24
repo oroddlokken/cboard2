@@ -36,7 +36,7 @@ from textual.worker import (
 from cboard2 import rowtext
 from cboard2.activity import branches
 from cboard2.board import group_families
-from cboard2.config import config_path
+from cboard2.config import ConfigError, config_path
 from cboard2.configwrite import toggled, write_dormant
 from cboard2.discovery import main_name
 from cboard2.gitstate import NO_OPERATION
@@ -1343,7 +1343,7 @@ class CboardApp(App[None]):
         dormant = toggled(self._board.config.dormant, selected)
         try:
             write_dormant(self._config_file, dormant)
-        except (OSError, ValueError) as exc:
+        except (ConfigError, OSError, ValueError) as exc:
             self.notify(f"could not write {self._config_file}: {exc}", severity="error")
             return
 
