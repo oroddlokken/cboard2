@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 0.3.0 (2026-12-24)
+
 ### Fixed
 
 - **`A` no longer checks out the default branch in repos that have another branch checked out.** The behind marker is about the default branch, not about the checked-out branch, so `A` also pulled repos that had a feature branch with an open pull request checked out, and checked out `main` in them. Where the default branch is not the one checked out, `A` now runs `git fetch origin main:main`: the local `main` moves, HEAD and the working tree stay. Git rejects that refspec update when it is not a fast-forward, so when `main` has diverged, `A` shows git's rejection and `main` is not rewritten. `P` is unchanged — it names one repo the user picked, and checking it out is what they asked for.
