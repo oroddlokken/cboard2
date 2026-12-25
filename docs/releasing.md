@@ -36,6 +36,24 @@ publishes nothing.
 toolchain. A step added to one has to be added to the other, or the failure appears at release
 time, when the pull request is already merged into `main`.
 
+## Code that passed CI is not checked again
+
+When its checks have passed, each Python version's job in `ci.yml` saves a marker in the GitHub
+Actions cache. The key is the Python version and the output of `scripts/ci-code-hash`: a hash of
+every tracked file except `CHANGELOG.md` and `.dogcats/`. `publish.yml` looks for the marker of
+3.14, the version it uses.
+
+The release pull request changes only `CHANGELOG.md`, so its CI run, the run after the merge and
+`publish.yml` find the marker of the push to `main`, and skip lint and the tests. `just check-sdist`
+always runs. Exclude a file from the hash only when no lint or test reads it.
+
+- Without a marker, everything runs. GitHub deletes a marker that no run has read for 7 days.
+- "Re-run all jobs" does not look for the marker, so it runs everything. A failed rerun does not
+  delete the marker.
+- A run on `main` cannot read a marker that a pull request saved.
+
+A push that changes only `.dogcats/` does not start `ci.yml`.
+
 ## Homebrew formula
 
 `scripts/homebrew-formula.rb.in` is the source of `Formula/cboard2.rb` in the tap repo. Edit the

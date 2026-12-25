@@ -27,6 +27,24 @@ jobs:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Hash the code
+        id: code
+        run: |
+          hash=$(./scripts/ci-code-hash)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      # ci.yml saves this when its checks have passed for the same code. Without it, and on
+      # a rerun, lint and the tests run below.
+      # The key has the Python version that is set up below.
+      - name: Look for a green run of the same code
+        id: green
+        if: github.run_attempt == 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ci-green
+          key: ci-green-3.14-${{ steps.code.outputs.hash }}
+          lookup-only: true
+
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
         with:
           # The version in scripts/homebrew-formula.rb.in, which Homebrew users get.
@@ -39,8 +57,10 @@ jobs:
       # These checks run ahead of the tag push, which is the first irreversible
       # step: a failure after it would leave vX.Y.Z on origin with no release.
       - run: just lint-all
+        if: steps.green.outputs.cache-hit != 'true'
 
       - run: just test-all
+        if: steps.green.outputs.cache-hit != 'true'
 
       - run: just check-sdist
 
