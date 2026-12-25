@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from conftest import RecordingRunner, git
@@ -112,7 +112,8 @@ async def _settle(app: CboardApp) -> None:
 
 def _table(app: CboardApp) -> DataTable[str | Text]:
     """Return the repo table, typed so its cells are not Unknown."""
-    return cast("DataTable[str | Text]", app.query_one(DataTable))
+    # Pyright needs the cast: without it the cells are Unknown.
+    return cast("DataTable[str | Text]", app.query_one(DataTable))  # ty: ignore[redundant-cast]
 
 
 @pytest.mark.asyncio
@@ -556,8 +557,8 @@ class RecordingApp(CboardApp):
     only way to see what the dashboard told the user.
     """
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         self.told: list[str] = []
 
     def notify(
