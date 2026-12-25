@@ -102,3 +102,5 @@ It runs on every pull request in `ci.yml`, and in `publish.yml` ahead of the tag
 push is the first irreversible step. A directory that belongs in the sdist goes into the
 include-list and into `ALLOWED` in the script. A cache belongs in the root `.gitignore`, which is
 the copy hatchling reads.
+
+Temporary line for a CI check.
