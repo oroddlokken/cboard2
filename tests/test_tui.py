@@ -13,36 +13,52 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from conftest import RecordingRunner, git
-from textual.widgets import DataTable, Footer, Header
+from textual.widgets import DataTable, Footer, Header, Static
 from textual.worker import WorkerCancelled
 
 from cboard2.board import Board, Row, group_families
 from cboard2.config import Config, load_config
 from cboard2.gitstate import Poller, RepoState
-from cboard2.pull import Outcome
+from cboard2.pull import Outcome, PullJob, plan_pulls
 from cboard2.remote import UNKNOWN, MergedPR, PullRequest, RemoteState
+from cboard2.rowtext import relative
+from cboard2.tablecells import (
+    ACTIVE,
+    BRANCH,
+    COLUMNS,
+    COMMIT,
+    PR,
+    REMOTE,
+    REPO,
+    REVIEW,
+    STATE,
+    Fold,
+    Look,
+    PullStatus,
+    Summary,
+    _origin_color,
+    age,
+    fit_columns,
+    fold_cells,
+    origin_style,
+    pr_cell,
+    pull_cell,
+    remote_cell,
+    row_cells,
+    state_cell,
+    summary_text,
+)
 from cboard2.tui import (
-    _COLUMNS,
     ActivityScreen,
     CboardApp,
     DetailScreen,
-    Fold,
     NameFilter,
-    _origin_color,
     _paint,
-    active_text,
     cap_worktrees,
     cursor_key,
     filter_rows,
-    fold_cells,
-    origin_style,
     pr_content,
-    pr_text,
-    relative,
-    remote_text,
-    row_cells,
     sort_rows,
-    state_text,
     worker_cancelled,
 )
 
@@ -116,6 +132,18 @@ def _table(app: CboardApp) -> DataTable[str | Text]:
     return cast("DataTable[str | Text]", app.query_one(DataTable))  # ty: ignore[redundant-cast]
 
 
+def _cell(app: CboardApp, row: int, column: int) -> str:
+    """Return one table cell's text without the padding that fills its column."""
+    return str(_table(app).get_row_at(row)[column]).strip()
+
+
+def _summary(app: CboardApp) -> str:
+    """Return the line above the table, or "" while it is hidden."""
+    if not app.query_one("#summary-box").display:
+        return ""
+    return str(app.query_one("#summary", Static).content)
+
+
 @pytest.mark.asyncio
 async def test_lists_every_repo_with_live_state(
     git_repo: Path,
@@ -133,9 +161,9 @@ async def test_lists_every_repo_with_live_state(
         cells = [str(cell) for cell in table.get_row_at(0)]
 
     assert table.row_count == 1
-    assert cells[0] == git_repo.name
-    assert cells[1] == "main"
-    assert "?1" in cells[4]
+    assert cells[REPO].strip() == git_repo.name
+    assert cells[BRANCH].strip() == "main"
+    assert cells[STATE].strip() == "?1"
     assert not (tmp_path / "cache" / "cboard2" / "remote.json").exists()
 
 
@@ -158,7 +186,7 @@ async def test_dirty_filter_hides_clean_repos(git_repo: Path, tmp_path: Path) ->
         await pilot.pause()
         table = _table(app)
         remaining = table.row_count
-        names = [str(table.get_row_at(0)[0])]
+        names = [_cell(app, 0, REPO)]
 
     assert remaining == 1
     assert names == [git_repo.name]
@@ -221,7 +249,7 @@ async def test_a_deleted_repo_is_flagged_until_the_next_rescan(
         await _settle(app)
         await pilot.pause()
         table = _table(app)
-        names = [str(table.get_row_at(index)[0]) for index in range(table.row_count)]
+        names = [_cell(app, index, REPO) for index in range(table.row_count)]
 
     assert f"✗ {git_repo.name}" in names
     assert keeper.name in names
@@ -245,7 +273,7 @@ async def test_a_rescan_drops_a_deleted_repo(
         await _settle(app)
         await pilot.pause()
         table = _table(app)
-        names = [str(table.get_row_at(index)[0]) for index in range(table.row_count)]
+        names = [_cell(app, index, REPO) for index in range(table.row_count)]
 
     assert names == [keeper.name]
 
@@ -270,7 +298,7 @@ async def test_pressing_r_picks_up_a_new_clone(
         await _settle(app)
         await pilot.pause()
         table = _table(app)
-        names = {str(table.get_row_at(index)[0]) for index in range(table.row_count)}
+        names = {_cell(app, index, REPO) for index in range(table.row_count)}
 
     assert names == {git_repo.name, "fresh"}
 
@@ -435,11 +463,10 @@ async def test_an_active_at_change_does_not_move_the_row(tmp_path: Path) -> None
         )
         await pilot.pause()
         order = _keys(app)
-        table = _table(app)
-        alpha_active = str(table.get_row_at(1)[_COLUMNS.index("Active")])
+        alpha_active = _cell(app, 1, ACTIVE)
 
     assert order == [beta, alpha]
-    assert alpha_active == "1m ago"
+    assert alpha_active == "1m"
 
 
 @pytest.mark.asyncio
@@ -468,14 +495,14 @@ async def test_a_commit_updates_the_head_cell_in_place(
 
         table = _table(app)
         heads = {
-            str(table.get_row_at(index)[0]): str(table.get_row_at(index)[2])
+            _cell(app, index, REPO): _cell(app, index, COMMIT)
             for index in range(table.row_count)
         }
         after = _keys(app)
 
     assert after == order
-    assert heads[git_repo.name] == "Committed while the dashboard was open"
-    assert heads["other"] == "Seed the other repo"
+    assert "Committed while" in heads[git_repo.name]
+    assert "Seed the other repo" in heads["other"]
 
 
 @pytest.mark.asyncio
@@ -795,12 +822,14 @@ def test_sorts_by_recent_name_and_dirty() -> None:
 
 
 def test_dormant_row_shows_the_age_of_its_reading() -> None:
-    now = 100_000.0
-    dormant = _row("old", active_at=now - 60, dormant=True, polled_at=now - 7200)
-    live = _row("live", active_at=now - 60, polled_at=now)
+    look = Look(now=100_000.0)
+    dormant = _row("old", active_at=99_940.0, dormant=True, polled_at=92_800.0)
+    live = _row("live", active_at=99_940.0, polled_at=100_000.0)
 
-    assert active_text(dormant, now).plain == "1m ago (read 2h ago)"
-    assert active_text(live, now).plain == "1m ago"
+    assert state_cell(dormant, look).plain == "read 2h"
+    assert state_cell(live, look).plain == ""
+    assert str(row_cells(dormant, look)[ACTIVE].style) == "dim"
+    assert str(row_cells(live, look)[ACTIVE].style) == "bold"
 
 
 @pytest.mark.parametrize(
@@ -818,17 +847,6 @@ def _record_notes(
 ) -> None:
     def note(message: object, **_kwargs: object) -> None:
         notes.append(str(message))
-
-    monkeypatch.setattr(app, "notify", note)
-
-
-def _record_severities(
-    app: CboardApp,
-    severities: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def note(_message: object, **kwargs: object) -> None:
-        severities.append(str(kwargs.get("severity", "information")))
 
     monkeypatch.setattr(app, "notify", note)
 
@@ -896,10 +914,15 @@ BEHIND_BRANCH = RemoteState(
 )
 
 
+def _remote(row: Row, *, first: bool = True, narrow: bool = False) -> str:
+    return remote_cell(row, Look(now=0.0, narrow=narrow), first=first).plain
+
+
 def test_remote_column_separates_behind_current_and_unknown() -> None:
-    assert remote_text(_row("a", remote=BEHIND)).plain == "behind main"
-    assert remote_text(_row("b", remote=CURRENT)).plain == "—"
-    assert remote_text(_row("c")).plain == "?"
+    assert _remote(_row("a", remote=BEHIND)) == "behind main"
+    assert _remote(_row("b", remote=CURRENT)) == ""
+    assert _remote(_row("c")) == "?"
+    assert _remote(_row("a", remote=BEHIND), narrow=True) == "↓ main"
 
 
 MERGED_BRANCH = replace(
@@ -915,17 +938,25 @@ MERGED_BRANCH = replace(
 
 def test_remote_column_reports_a_merged_pr_ahead_of_both_behind_markers() -> None:
     behind_too = replace(MERGED_BRANCH, behind_default=True)
+    merged = remote_cell(_row("c", remote=MERGED_BRANCH), Look(now=0.0), first=True)
 
-    assert remote_text(_row("a", remote=MERGED_BRANCH)).plain == "PR #12 merged"
-    assert remote_text(_row("b", remote=behind_too)).plain == "PR #12 merged"
-    assert str(remote_text(_row("c", remote=MERGED_BRANCH)).style) == "green"
+    assert merged.plain == "PR #12 merged"
+    assert str(merged.style) == "green"
+    assert _remote(_row("b", remote=behind_too)) == "PR #12 merged"
 
 
 def test_remote_column_names_the_branch_ahead_of_the_default() -> None:
     both = replace(BEHIND_BRANCH, behind_default=True)
 
-    assert remote_text(_row("a", remote=BEHIND_BRANCH)).plain == "behind origin/fix"
-    assert remote_text(_row("b", remote=both)).plain == "behind origin/fix"
+    assert _remote(_row("a", remote=BEHIND_BRANCH)) == "behind origin/fix"
+    assert _remote(_row("b", remote=both)) == "behind origin/fix"
+
+
+def test_remote_column_leaves_out_a_branch_name_the_branch_column_has() -> None:
+    row = _row("a", remote=BEHIND_BRANCH)
+    on_fix = replace(row, state=replace(row.state, branch="fix"))
+
+    assert _remote(on_fix) == "behind origin"
 
 
 def test_origin_style_groups_repos_by_host_and_owner() -> None:
@@ -950,89 +981,99 @@ def test_the_origin_color_is_hashed_once_per_host_and_owner() -> None:
     assert _origin_color.cache_info().misses == 1
 
 
-def test_repo_name_has_the_origin_color(tmp_path: Path) -> None:
+def _on_disk(row: Row, path: Path) -> Row:
+    return replace(row, state=replace(row.state, path=path))
+
+
+def _bar(row: Row, *, colors: bool = True) -> tuple[str, str]:
+    """Return the first character of the name cell and its color."""
+    cell = row_cells(row, Look(now=0.0, colors=colors))[REPO]
+    styles = [str(span.style) for span in cell.spans if span.start == 0]
+    return cell.plain[0], "".join(styles)
+
+
+def test_the_bar_beside_a_repo_name_has_the_origin_color(tmp_path: Path) -> None:
     row = _row("a", remote=replace(UNKNOWN, origin="git@github.com:ove/one.git"))
-    here = replace(row, state=replace(row.state, path=tmp_path))
-    gone = replace(row, state=replace(row.state, path=tmp_path / "deleted"))
+    gone = row_cells(_on_disk(row, tmp_path / "deleted"), Look(now=0.0))[REPO]
 
-    assert row_cells(here, 0.0)[0].style == origin_style(here)
-    assert row_cells(gone, 0.0)[0].style == "strike dim"
+    assert _bar(_on_disk(row, tmp_path)) == ("▎", origin_style(row))
+    assert gone.plain == "✗ a"
+    assert str(gone.style) == "strike dim"
 
 
-def test_origin_colors_off_leaves_the_name_uncolored(tmp_path: Path) -> None:
+def test_origin_colors_off_leaves_out_the_bar(tmp_path: Path) -> None:
     row = _row("a", remote=replace(UNKNOWN, origin="git@github.com:ove/one.git"))
-    here = replace(row, state=replace(row.state, path=tmp_path))
 
-    assert row_cells(here, 0.0, colors=False)[0].style == ""
+    assert _bar(_on_disk(row, tmp_path), colors=False) == (" ", "")
 
 
 def test_a_repo_that_gains_an_origin_repaints_its_name(tmp_path: Path) -> None:
-    plain = replace(_row("a"), state=replace(_row("a").state, path=tmp_path))
+    plain = _on_disk(_row("a"), tmp_path)
     read = replace(plain, remote=replace(UNKNOWN, origin="git@github.com:ove/one.git"))
+    moved = replace(plain, remote=replace(UNKNOWN, origin="git@gitlab.com:x/one.git"))
+    paints = {
+        _paint(row_cells(row, Look(now=0.0))[REPO]) for row in (plain, read, moved)
+    }
 
-    assert _paint(row_cells(plain, 0.0)[0]) != _paint(row_cells(read, 0.0)[0])
+    assert len(paints) == 3
+
+
+def _prs(row: Row) -> str:
+    return pr_cell(row, first=True).plain
 
 
 def test_pr_column_counts_drafts_apart() -> None:
     two = RemoteState(prs_answered=True, prs=(_pr(9, draft=True), _pr(7)))
-    three = RemoteState(
-        prs_answered=True,
-        prs=(_pr(9, draft=True), _pr(8, draft=True), _pr(7)),
-    )
     plain = RemoteState(prs_answered=True, prs=(_pr(7),))
 
-    assert pr_text(_row("a", remote=two)).plain == "2 (1 draft)"
-    assert pr_text(_row("b", remote=three)).plain == "3 (2 drafts)"
-    assert pr_text(_row("c", remote=plain)).plain == "1"
-    assert pr_text(_row("d", remote=RemoteState(prs_answered=True))).plain == "—"
-    assert pr_text(_row("e")).plain == "?"
+    assert _prs(_row("a", remote=two)) == "2   1 draft"
+    assert _prs(_row("c", remote=plain)) == "1"
+    assert _prs(_row("d", remote=RemoteState(prs_answered=True))) == ""
+    assert _prs(_row("e")) == "?"
 
 
-def _column_width(app: CboardApp, label: str) -> int:
-    column = list(_table(app).columns.values())[_COLUMNS.index(label)]
-    return column.content_width
+def _column_width(app: CboardApp, column: int) -> int:
+    return list(_table(app).columns.values())[column].width
 
 
 @pytest.mark.asyncio
 async def test_a_remote_read_widens_the_pr_column(tmp_path: Path) -> None:
     """The table opens before the read, so the PR cell arrives wider than its column."""
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER)
-    reviewed = RemoteState(review_prs_answered=True, review_prs=(_pr(7),))
+    drafted = RemoteState(prs_answered=True, prs=(_pr(7, draft=True),))
 
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(160, 24)) as pilot:
         await _settle(app)
         app.apply_rows([_row("alpha", active_at=100.0)])
         await pilot.pause()
-        unread = _column_width(app, "PR")
+        unread = _column_width(app, PR)
 
-        app.apply_rows([_row("alpha", active_at=100.0, remote=reviewed)])
+        app.apply_rows([_row("alpha", active_at=100.0, remote=drafted)])
         await pilot.pause()
-        read = _column_width(app, "PR")
-        cell = str(_table(app).get_row_at(0)[_COLUMNS.index("PR")])
+        read = _column_width(app, PR)
+        cell = _cell(app, 0, PR)
 
-    assert unread == len("PR")
-    assert cell == "1 to review"
-    assert read == len(cell)
+    assert cell == "1   1 draft"
+    assert unread < len(cell) < read
 
 
 @pytest.mark.asyncio
-async def test_a_shorter_cell_leaves_the_column_width_alone(tmp_path: Path) -> None:
-    """A narrower cell must not send Textual over every cell in the column."""
+async def test_a_shorter_cell_leaves_the_columns_where_they_are(tmp_path: Path) -> None:
+    """A poll that shortens a value must not move the columns to its right."""
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER)
-    reviewed = RemoteState(review_prs_answered=True, review_prs=(_pr(7),))
+    drafted = RemoteState(prs_answered=True, prs=(_pr(7, draft=True),))
 
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(160, 24)) as pilot:
         await _settle(app)
-        app.apply_rows([_row("alpha", active_at=100.0, remote=reviewed)])
+        app.apply_rows([_row("alpha", active_at=100.0, remote=drafted)])
         await pilot.pause()
-        wide = _column_width(app, "PR")
+        wide = [_column_width(app, index) for index in range(len(COLUMNS))]
 
         app.apply_rows([_row("alpha", active_at=100.0)])
         await pilot.pause()
-        narrowed = _column_width(app, "PR")
+        after = [_column_width(app, index) for index in range(len(COLUMNS))]
 
-    assert wide == len("1 to review")
-    assert narrowed == wide
+    assert after == wide
 
 
 def test_behind_filter_keeps_only_repos_missing_the_origin_tip() -> None:
@@ -1308,9 +1349,11 @@ async def test_pressing_shift_p_pulls_the_selected_repo(
         await _settle(app)
         await pilot.pause()
 
+        summary = _summary(app)
+
     assert asked == [(Path("/tmp/stale"), "main")]  # noqa: S108
-    assert notes[0] == "pulling stale…"
-    assert notes[-1] == "stale: pulled 3 commits (main)"
+    assert notes == ["pulling stale…"]
+    assert summary == "stale: pulled 3 commits · esc dismisses"
 
 
 @pytest.mark.asyncio
@@ -1358,7 +1401,7 @@ async def test_a_second_shift_p_does_not_start_a_second_pull(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_pull_notifies_as_an_error(
+async def test_a_failed_pull_shows_its_reason_above_the_table(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1369,20 +1412,22 @@ async def test_a_failed_pull_notifies_as_an_error(
         )
 
     monkeypatch.setattr("cboard2.tui.pull_default", failing_pull)
-    severities: list[str] = []
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
     async with app.run_test() as pilot:
         await _settle(app)
         app.apply_rows([_row("stale", remote=BEHIND)])
-        await pilot.pause()
-        _record_severities(app, severities, monkeypatch)
-
         await pilot.press("P")
         await _settle(app)
         await pilot.pause()
+        summary = _summary(app)
+        cell = _cell(app, 0, REMOTE)
 
-    assert severities[-1] == "error"
+    assert summary.splitlines() == [
+        "1 failed · esc dismisses",
+        "✗ stale: fetch failed: fatal: could not read from remote",
+    ]
+    assert cell == "✗ failed"
 
 
 @pytest.mark.asyncio
@@ -1415,11 +1460,11 @@ async def test_shift_a_pulls_every_visible_repo_that_is_behind(
     """A repo already at the origin tip is left alone, and so is an unread one."""
     runs: list[Path] = []
 
-    def recording_pull(root: Path, **_kwargs: object) -> Outcome:
-        runs.append(root)
+    def recording_pull(job: PullJob, **_kwargs: object) -> Outcome:
+        runs.append(job.path)
         return Outcome(ok=True, message="already up to date", branch="main")
 
-    monkeypatch.setattr("cboard2.tui.pull_default", recording_pull)
+    monkeypatch.setattr("cboard2.tui.run_job", recording_pull)
     notes: list[str] = []
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
@@ -1441,35 +1486,37 @@ async def test_shift_a_pulls_every_visible_repo_that_is_behind(
         await pilot.pause()
 
     assert sorted(path.name for path in runs) == ["one", "two"]
-    assert notes[0] == "pulling 2 repos…"
+    assert notes == []
 
 
 @pytest.mark.asyncio
-async def test_shift_a_leaves_the_checkout_where_it_is(
+async def test_shift_a_runs_the_planned_jobs_and_checks_nothing_out(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``behind_default`` is about the default branch, not about the checkout."""
-    moves: list[bool] = []
+    """A repo behind only on its checked-out branch is pulled as well."""
+    jobs: list[PullJob] = []
 
-    def recording_pull(root: Path, *, move: bool = True, **_kwargs: object) -> Outcome:
-        assert root is not None
-        moves.append(move)
-        return Outcome(ok=True, message="main already up to date", branch="main")
+    def recording_job(job: PullJob, **_kwargs: object) -> Outcome:
+        jobs.append(job)
+        return Outcome(ok=True, message="already up to date", branch="main")
 
-    monkeypatch.setattr("cboard2.tui.pull_default", recording_pull)
+    def unwanted_pull(_root: Path, **_kwargs: object) -> Outcome:
+        pytest.fail("A must not check out the default branch")
+
+    monkeypatch.setattr("cboard2.tui.run_job", recording_job)
+    monkeypatch.setattr("cboard2.tui.pull_default", unwanted_pull)
+    rows = [_row("one", remote=BEHIND), _row("two", remote=BEHIND_BRANCH)]
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
     async with app.run_test() as pilot:
         await _settle(app)
-        app.apply_rows([_row("one", remote=BEHIND), _row("two", remote=BEHIND)])
-        await pilot.pause()
-
+        app.apply_rows(rows)
         await pilot.press("A")
         await _settle(app)
         await pilot.pause()
 
-    assert moves == [False, False]
+    assert sorted(jobs, key=lambda job: job.path) == plan_pulls(rows)
 
 
 @pytest.mark.asyncio
@@ -1508,11 +1555,11 @@ async def test_shift_a_pulls_nothing_when_no_repo_is_behind(
     """The remote read is what says a pull is worth making."""
     runs: list[Path] = []
 
-    def recording_pull(root: Path, **_kwargs: object) -> Outcome:
-        runs.append(root)
+    def recording_pull(job: PullJob, **_kwargs: object) -> Outcome:
+        runs.append(job.path)
         return Outcome(ok=True, message="already up to date", branch="main")
 
-    monkeypatch.setattr("cboard2.tui.pull_default", recording_pull)
+    monkeypatch.setattr("cboard2.tui.run_job", recording_pull)
     notes: list[str] = []
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
@@ -1538,11 +1585,11 @@ async def test_shift_a_pulls_only_the_behind_rows_the_filters_show(
     """A filter narrows the behind set further: ``d`` then ``A`` is one repo."""
     runs: list[Path] = []
 
-    def recording_pull(root: Path, **_kwargs: object) -> Outcome:
-        runs.append(root)
+    def recording_pull(job: PullJob, **_kwargs: object) -> Outcome:
+        runs.append(job.path)
         return Outcome(ok=True, message="already up to date", branch="main")
 
-    monkeypatch.setattr("cboard2.tui.pull_default", recording_pull)
+    monkeypatch.setattr("cboard2.tui.run_job", recording_pull)
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
     async with app.run_test() as pilot:
@@ -1569,13 +1616,13 @@ async def test_a_second_shift_a_does_not_queue_a_repo_twice(
     release = threading.Event()
     runs: list[Path] = []
 
-    def blocking_pull(root: Path, **_kwargs: object) -> Outcome:
-        runs.append(root)
+    def blocking_pull(job: PullJob, **_kwargs: object) -> Outcome:
+        runs.append(job.path)
         started.set()
         release.wait(timeout=5.0)
         return Outcome(ok=True, message="already up to date", branch="main")
 
-    monkeypatch.setattr("cboard2.tui.pull_default", blocking_pull)
+    monkeypatch.setattr("cboard2.tui.run_job", blocking_pull)
     notes: list[str] = []
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
@@ -1604,11 +1651,11 @@ async def test_shift_a_on_an_empty_table_pulls_nothing(
 ) -> None:
     runs: list[Path] = []
 
-    def recording_pull(root: Path, **_kwargs: object) -> Outcome:
-        runs.append(root)
+    def recording_pull(job: PullJob, **_kwargs: object) -> Outcome:
+        runs.append(job.path)
         return Outcome(ok=True, message="already up to date", branch="main")
 
-    monkeypatch.setattr("cboard2.tui.pull_default", recording_pull)
+    monkeypatch.setattr("cboard2.tui.run_job", recording_pull)
     notes: list[str] = []
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
@@ -1734,11 +1781,11 @@ def test_the_fold_row_names_the_key_that_changes_it() -> None:
     collapsed = fold_cells(Fold(family=_REPO_GIT, total=15, hidden=10))
     expanded = fold_cells(Fold(family=_REPO_GIT, total=15, hidden=0))
 
-    assert len(collapsed) == len(_COLUMNS)
-    assert collapsed[0].plain == "  ⑂ 10 more worktrees"
-    assert collapsed[1].plain == "enter to expand"
-    assert expanded[0].plain == "  ⑂ 15 worktrees"
-    assert expanded[1].plain == "enter to collapse"
+    assert len(collapsed) == len(COLUMNS)
+    assert collapsed[REPO].plain == " └ 10 more worktrees"
+    assert collapsed[BRANCH].plain == "enter to expand"
+    assert expanded[REPO].plain == " └ 15 worktrees"
+    assert expanded[BRANCH].plain == "enter to collapse"
 
 
 @pytest.mark.asyncio
@@ -1961,20 +2008,39 @@ def _state_row(
     return Row(state=state, moved_at=0.0)
 
 
+def _colored(cell: Text) -> dict[str, str]:
+    """Return the style of each styled word in a cell."""
+    return {
+        cell.plain[span.start : span.end].strip(): str(span.style)
+        for span in cell.spans
+        if cell.plain[span.start : span.end].strip()
+    }
+
+
 def test_the_state_cell_reds_a_repo_with_a_rebase_in_progress() -> None:
-    cell = state_text(_state_row(operation="rebase", unmerged=2, unstaged=1))
+    row = _state_row(operation="rebase", unmerged=2, unstaged=1)
+    cell = state_cell(row, Look(now=0.0))
 
     assert cell.plain == "rebase U2 M1"
-    assert str(cell.style) == "red"
+    assert _colored(cell) == {"rebase": "bold red", "U2": "bold red", "M1": "yellow"}
 
 
-def test_the_state_cell_yellows_dirty_counts_and_dims_a_lone_stash() -> None:
-    dirty = state_text(_state_row(unstaged=2))
-    stashed = state_text(_state_row(stashed=1))
+def test_the_state_cell_puts_each_dirty_count_in_its_own_slot() -> None:
+    look = Look(now=0.0, slots=(3, 2, 2))
+    full = _state_row(unstaged=2)
+    full = replace(full, state=replace(full.state, staged=12, untracked=4))
 
-    assert (dirty.plain, str(dirty.style)) == ("M2", "yellow")
-    assert (stashed.plain, str(stashed.style)) == ("stash 1", "dim")
-    assert state_text(_state_row()).plain == "clean"
+    assert state_cell(full, look).plain == "S12 M2 ?4"
+    assert state_cell(_state_row(unstaged=2), look).plain == "    M2"
+    assert _colored(state_cell(full, look)) == {"S12": "green", "M2": "yellow"}
+
+
+def test_the_state_cell_is_empty_when_clean_and_dims_a_lone_stash() -> None:
+    stashed = state_cell(_state_row(stashed=1), Look(now=0.0))
+
+    assert stashed.plain == "stash 1"
+    assert _colored(stashed) == {"stash 1": "dim"}
+    assert state_cell(_state_row(), Look(now=0.0)).plain == ""
 
 
 def test_the_detail_screen_reports_the_operation_in_progress_and_the_stash(
@@ -2003,7 +2069,7 @@ def test_the_detail_screen_reports_the_operation_in_progress_and_the_stash(
     )
 
 
-def test_the_pr_cell_counts_the_review_requested_prs_beside_the_users_own() -> None:
+def test_the_review_requested_prs_have_a_column_of_their_own() -> None:
     state = RemoteState(
         prs_answered=True,
         prs=(replace(_pr(3), checks="passing"),),
@@ -2011,10 +2077,11 @@ def test_the_pr_cell_counts_the_review_requested_prs_beside_the_users_own() -> N
         review_prs=(_pr(8), _pr(9)),
     )
 
-    cell = pr_text(_row("repo", remote=state))
+    cells = row_cells(_row("repo", remote=state), Look(now=0.0))
 
-    assert cell.plain == "1 ✓  2 to review"
-    assert str(cell.style) == "cyan"
+    assert cells[PR].plain == "1 ✓"
+    assert _colored(cells[PR]) == {"1 ✓": "cyan"}
+    assert cells[REVIEW].plain == "2"
 
 
 def test_the_pr_cell_reds_a_failing_check_of_the_users_own() -> None:
@@ -2024,23 +2091,17 @@ def test_the_pr_cell_reds_a_failing_check_of_the_users_own() -> None:
         review_prs_answered=True,
     )
 
-    cell = pr_text(_row("repo", remote=state))
+    cell = pr_cell(_row("repo", remote=state), first=True)
 
     assert cell.plain == "1 ✗"
-    assert str(cell.style) == "red"
+    assert _colored(cell) == {"1 ✗": "red"}
 
 
 def test_the_pr_cell_stays_unknown_until_a_search_answers() -> None:
-    assert pr_text(_row("repo")).plain == "?"
-    assert (
-        pr_text(
-            _row(
-                "repo",
-                remote=RemoteState(prs_answered=True, review_prs_answered=True),
-            ),
-        ).plain
-        == "—"
-    )
+    answered = RemoteState(prs_answered=True, review_prs_answered=True)
+
+    assert _prs(_row("repo")) == "?"
+    assert _prs(_row("repo", remote=answered)) == ""
 
 
 def test_the_detail_screen_lists_the_review_requested_prs(tmp_path: Path) -> None:
@@ -2183,7 +2244,7 @@ async def test_a_remote_read_that_raises_notifies_and_leaves_the_dashboard_runni
 
 
 @pytest.mark.asyncio
-async def test_a_pull_that_raises_releases_the_path_and_notifies(
+async def test_a_pull_that_raises_releases_the_path_and_shows_the_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2194,15 +2255,12 @@ async def test_a_pull_that_raises_releases_the_path_and_notifies(
         raise RuntimeError(message)
 
     monkeypatch.setattr("cboard2.tui.pull_default", exploding_pull)
-    notes: list[str] = []
-    severities: list[str] = []
     app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
 
     async with app.run_test() as pilot:
         await _settle(app)
         app.apply_rows([_row("stale", remote=BEHIND)])
         await pilot.pause()
-        _record_both(app, notes, severities, monkeypatch)
 
         await pilot.press("P")
         await _settle(app)
@@ -2211,8 +2269,7 @@ async def test_a_pull_that_raises_releases_the_path_and_notifies(
         assert app.is_running
         assert app._pulling == set()  # noqa: SLF001
 
-    assert notes[-1] == "stale: pull could not run: git blew up"
-    assert severities[-1] == "error"
+        assert "✗ stale: pull could not run: git blew up" in _summary(app)
 
 
 async def _wait_for_a_pull(started: threading.Semaphore) -> bool:
@@ -2284,7 +2341,7 @@ def test_the_pr_cell_reads_the_checks_state_once_per_row(
         calls.append(len(cast("tuple[PullRequest, ...]", prs)))
         return "failing"
 
-    monkeypatch.setattr("cboard2.tui.worst_checks", counting_worst)
+    monkeypatch.setattr("cboard2.tablecells.worst_checks", counting_worst)
     state = RemoteState(
         prs_answered=True,
         prs=(replace(_pr(3), checks="failing"),),
@@ -2292,15 +2349,14 @@ def test_the_pr_cell_reads_the_checks_state_once_per_row(
         review_prs=(_pr(8),),
     )
 
-    cell = pr_text(_row("repo", remote=state))
+    cell = row_cells(_row("repo", remote=state), Look(now=0.0))[PR]
 
     assert len(calls) == 1
-    assert cell.plain == "1 ✗  1 to review"
-    assert str(cell.style) == "red"
+    assert cell.plain == "1 ✗"
 
 
 @pytest.mark.asyncio
-async def test_the_subtitle_names_the_step_a_pull_is_on(
+async def test_the_remote_cell_names_the_step_a_pull_is_on(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2329,15 +2385,17 @@ async def test_the_subtitle_names_the_step_a_pull_is_on(
         await pilot.press("P")
         assert await asyncio.to_thread(started.wait, 5.0)
         await pilot.pause()
-        during = app.sub_title
+        during = _cell(app, 0, REMOTE)
+        summary = _summary(app)
 
         release.set()
         await _settle(app)
         await pilot.pause()
-        after = app.sub_title
+        after = _summary(app)
 
-    assert "stale fetching" in during
-    assert "fetching" not in after
+    assert during == "↻ fetching"
+    assert summary == "Pulling: 0 of 1 finished"
+    assert after == "stale: already up to date · esc dismisses"
 
 
 @pytest.mark.asyncio
@@ -2399,3 +2457,600 @@ async def test_a_queued_pull_keeps_its_entry_through_a_rescan(
         await pilot.pause()
 
     assert app._pulling == set()  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [(-3.0, "now"), (4.0, "now"), (42.0, "42s"), (300.0, "5m"), (172800.0, "2d")],
+)
+def test_an_age_in_a_cell_has_one_unit_and_no_ago(
+    seconds: float, expected: str
+) -> None:
+    assert age(seconds) == expected
+
+
+def test_the_commit_age_is_left_out_when_active_reads_the_same() -> None:
+    row = _row("repo", active_at=940.0)
+    look = Look(now=1000.0)
+    state = replace(row.state, head_subject="Fix it", head_time=940)
+    same = replace(row, state=state)
+    older = replace(row, state=replace(state, head_time=700))
+
+    assert row_cells(same, look)[COMMIT].plain == "    Fix it"
+    assert row_cells(older, look)[COMMIT].plain == " 5m Fix it"
+
+
+def test_a_family_shows_its_shared_facts_once(tmp_path: Path) -> None:
+    remote = replace(BEHIND, prs=(_pr(3),), review_prs=(_pr(8),))
+    tree = _on_disk(_row("tree", remote=remote, main_git_dir=_REPO_GIT), tmp_path)
+    look = Look(now=0.0)
+
+    under = row_cells(tree, look, first=False, last=True)
+    alone = row_cells(tree, look, first=True, last=True)
+
+    assert [under[index].plain for index in (REMOTE, PR, REVIEW)] == ["", "", ""]
+    assert under[REPO].plain.endswith("└ tree")
+    assert [alone[index].plain for index in (REMOTE, PR, REVIEW)] == [
+        "behind main",
+        "1",
+        "1",
+    ]
+    assert alone[REPO].plain.endswith("repo ⑂ tree")
+
+
+@pytest.mark.parametrize(
+    ("status", "wide", "narrow"),
+    [
+        (PullStatus("queued"), "· queued", "· queued"),
+        (PullStatus("running", "fetching main"), "↻ fetching main", "↻ fetching"),
+        (PullStatus("running"), "↻ starting", "↻ starting"),
+        (PullStatus("done", "pulled 3 commits"), "✓ 3 new commits", "✓ 3 new"),
+        (PullStatus("done", "1 new commit on fix"), "✓ 1 new commit", "✓ 1 new"),
+        (
+            PullStatus("done", "1 new on main; 2 new on fix"),
+            "✓ 3 new commits",
+            "✓ 3 new",
+        ),
+        (PullStatus("done", "already up to date"), "✓ done", "✓ done"),
+        (PullStatus("failed", "a long reason"), "✗ failed", "✗ failed"),
+    ],
+)
+def test_the_remote_cell_shows_how_far_a_pull_is(
+    status: PullStatus,
+    wide: str,
+    narrow: str,
+) -> None:
+    assert pull_cell(status, narrow=False).plain == wide
+    assert pull_cell(status, narrow=True).plain == narrow
+
+
+OK = PullStatus("done", "pulled 1 commit")
+BAD = PullStatus("failed", "main has diverged")
+WAITING = PullStatus("queued")
+
+
+@pytest.mark.parametrize(
+    ("summary", "expected"),
+    [
+        (Summary(), ""),
+        (Summary(read=True), "Nothing behind"),
+        (Summary(checking=True), "checking origins…"),
+        (Summary(ready=1), "1 behind · A pulls it"),
+        (
+            Summary(ready=6, checking=True),
+            "6 behind · A pulls them all · checking origins…",
+        ),
+        (Summary(hidden=2, read=True), "2 behind, hidden by filters"),
+        (
+            Summary(ready=2, hidden=1),
+            "2 behind · A pulls them all · 1 more hidden by filters",
+        ),
+        (Summary(unread=2, read=True), "Nothing behind · 2 origins not read"),
+        (
+            Summary(pulls=[("a", OK), ("b", BAD), ("c", WAITING)], ready=1),
+            "Pulling: 2 of 3 finished · 1 failed · 1 more behind, A pulls it too",
+        ),
+        (Summary(pulls=[("a", OK), ("b", OK)]), "All 2 up to date · esc dismisses"),
+        (
+            Summary(pulls=[("a", OK), ("b", BAD), ("c", BAD)]),
+            (
+                "1 pulled · 2 failed · esc dismisses\n"
+                "✗ b: main has diverged\n"
+                "✗ c: main has diverged"
+            ),
+        ),
+    ],
+)
+def test_the_summary_line(summary: Summary, expected: str) -> None:
+    assert summary_text(summary).plain == expected
+
+
+def _fixed_rows(
+    app: CboardApp,
+    rows: list[Row],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Make every poll return ``rows``, which the test may change in place."""
+
+    def refresh(**_kwargs: object) -> list[Row]:
+        return list(rows)
+
+    monkeypatch.setattr(app._board, "refresh", refresh)  # noqa: SLF001
+
+
+def _worst_rows() -> list[Row]:
+    """Return rows with a long value in every column."""
+    long_remote = replace(
+        BEHIND_BRANCH,
+        branch_remote="feature/a-long-branch-name",
+        prs=tuple(_pr(number, draft=True) for number in range(12)),
+        review_prs=tuple(_pr(number) for number in range(12)),
+        review_prs_answered=True,
+    )
+    row = _row(
+        "a-repo-with-a-rather-long-name",
+        ahead=12,
+        active_at=1.0,
+        remote=long_remote,
+    )
+    state = replace(
+        row.state,
+        branch="feature/another-long-branch-name",
+        operation="cherry-pick",
+        unmerged=3,
+        staged=12,
+        unstaged=34,
+        untracked=56,
+        stashed=2,
+        behind=34,
+        head_time=1,
+        head_subject="A commit subject that is much longer than the column " * 2,
+    )
+    return [replace(row, state=state), _row("small", active_at=2.0)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 48), (100, 30)])
+async def test_the_table_fits_the_terminal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+) -> None:
+    app = CboardApp(
+        _board(tmp_path), refresh_interval=NEVER, clock=lambda: 1_800_000_000.0
+    )
+    _fixed_rows(app, _worst_rows(), monkeypatch)
+
+    async with app.run_test(size=size) as pilot:
+        await _settle(app)
+        await pilot.pause()
+        table = _table(app)
+
+        assert table.max_scroll_x == 0
+        assert str(next(iter(table.columns.values())).label).strip() in {
+            "Act",
+            "Active",
+        }
+
+        await pilot.resize_terminal(130, 30)
+        await pilot.pause()
+        assert _table(app).max_scroll_x == 0
+
+
+@pytest.mark.asyncio
+async def test_repos_that_are_behind_are_first_once_the_origins_are_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row("new", active_at=30.0), _row("old", active_at=10.0)]
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 40.0)
+    _fixed_rows(app, rows, monkeypatch)
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        await pilot.pause()
+        before = [_cell(app, index, REPO) for index in range(2)]
+
+        rows[1] = replace(rows[1], remote=BEHIND)
+        app.poll()
+        await _settle(app)
+        await pilot.pause()
+        after = [_cell(app, index, REPO) for index in range(2)]
+        behind, other = (_table(app).get_row_at(index)[REPO] for index in range(2))
+
+        await pilot.press("s")
+        by_name = [_cell(app, index, REPO) for index in range(2)]
+
+    assert before == ["✗ new", "✗ old"]
+    assert after == ["✗ old", "✗ new"]
+    assert by_name == ["✗ new", "✗ old"]
+    assert "on #" in str(cast("Text", behind).spans)
+    assert "on #" not in str(cast("Text", other).spans)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 48), (100, 30)])
+async def test_shift_a_from_the_first_press_to_the_dismissed_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+) -> None:
+    """Rows and columns stay in place, and the result stays until escape."""
+    now = 1000.0
+    release = threading.Event()
+    names = ("one", "two", "bad")
+    rows = [
+        _row("busy", active_at=900.0),
+        *(
+            _row(name, active_at=100.0 - index, remote=BEHIND)
+            for index, name in enumerate(names)
+        ),
+    ]
+
+    def job_result(
+        job: PullJob,
+        *,
+        on_step: Callable[[str], None],
+    ) -> Outcome:
+        on_step("fetching feature/a-branch-with-a-long-name")
+        release.wait(timeout=5.0)
+        if job.path.name == "bad":
+            return Outcome(ok=False, message="main has diverged", branch="main")
+        for index, row in enumerate(rows):
+            if row.state.path == job.path:
+                # A pull moves HEAD, so the repo is now the most recently active.
+                rows[index] = replace(row, moved_at=999.0, remote=CURRENT)
+        return Outcome(ok=True, message="pulled 2 commits", branch="main")
+
+    monkeypatch.setattr("cboard2.tui.run_job", job_result)
+    notes: list[str] = []
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: now)
+    _fixed_rows(app, rows, monkeypatch)
+    _record_notes(app, notes, monkeypatch)
+
+    def picture() -> tuple[list[str | None], list[int]]:
+        columns = _table(app).columns.values()
+        return _keys(app), [column.width for column in columns]
+
+    async with app.run_test(size=size) as pilot:
+        await _settle(app)
+        await pilot.pause()
+        opened = picture()
+        assert [Path(key or "").name for key in opened[0]] == [*names, "busy"]
+        assert _summary(app).startswith("3 behind · A pulls them all")
+
+        await pilot.press("A")
+        await pilot.pause()
+        assert _summary(app) == "Pulling: 0 of 3 finished"
+        assert picture() == opened
+
+        release.set()
+        await _settle(app)
+        await pilot.pause()
+        result = "2 pulled · 1 failed · esc dismisses\n✗ bad: main has diverged"
+        assert _summary(app) == result
+        assert picture() == opened
+
+        now += 15.0
+        app.poll()
+        await _settle(app)
+        await pilot.press("b", "b")
+        assert _summary(app) == result
+        assert picture() == opened
+        assert notes == []
+
+        await pilot.press("escape")
+        assert _summary(app).startswith("1 behind · A pulls it")
+        assert [Path(key or "").name for key in _keys(app)] == [
+            "bad",
+            "busy",
+            "one",
+            "two",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_a_pulled_repo_stays_under_a_filter_until_the_result_is_dismissed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row("stale", remote=BEHIND), _row("other", remote=CURRENT)]
+
+    def finish(_job: PullJob, **_kwargs: object) -> Outcome:
+        rows[0] = replace(rows[0], remote=CURRENT)
+        return Outcome(ok=True, message="pulled 1 commit", branch="main")
+
+    monkeypatch.setattr("cboard2.tui.run_job", finish)
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    _fixed_rows(app, rows, monkeypatch)
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        await pilot.press("b", "A")
+        await _settle(app)
+        await pilot.pause()
+        shown = [_cell(app, index, REMOTE) for index in range(_table(app).row_count)]
+
+        await pilot.press("escape")
+        left = _table(app).row_count
+
+    assert shown == ["✓ 1 new"]
+    assert left == 0
+
+
+@pytest.mark.asyncio
+async def test_two_worktrees_of_one_repo_are_not_pulled_at_the_same_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both write the same refs."""
+    counter = threading.Lock()
+    inflight = 0
+    peak = 0
+    runs: list[str] = []
+
+    def slow_job(job: PullJob, **_kwargs: object) -> Outcome:
+        nonlocal inflight, peak
+        with counter:
+            inflight += 1
+            peak = max(peak, inflight)
+            runs.append(job.path.name)
+        time.sleep(0.05)
+        with counter:
+            inflight -= 1
+        return Outcome(ok=True, message="already up to date", branch="fix")
+
+    monkeypatch.setattr("cboard2.tui.run_job", slow_job)
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    rows = [
+        _row(name, remote=BEHIND_BRANCH, main_git_dir=_REPO_GIT)
+        for name in ("one", "two", "three")
+    ]
+    _fixed_rows(app, rows, monkeypatch)
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        await pilot.press("A")
+        while app._pulling:  # noqa: SLF001
+            await pilot.pause(0.02)
+
+    assert sorted(runs) == ["one", "three", "two"]
+    assert peak == 1
+
+
+@pytest.mark.asyncio
+async def test_failures_in_repos_with_the_same_name_show_their_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(_job: PullJob, **_kwargs: object) -> Outcome:
+        return Outcome(ok=False, message="no")
+
+    monkeypatch.setattr("cboard2.tui.run_job", fail)
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    twins = [_on_disk(_row("api", remote=BEHIND), tmp_path / org) for org in "ab"]
+    _fixed_rows(app, twins, monkeypatch)
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        await pilot.press("A")
+        await _settle(app)
+        await pilot.pause()
+        lines = _summary(app).splitlines()
+
+    assert lines[1:] == [f"✗ {tmp_path / org}: no" for org in "ab"]
+
+
+@pytest.mark.asyncio
+async def test_the_escape_hint_is_in_view_with_many_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(_job: PullJob, **_kwargs: object) -> Outcome:
+        return Outcome(ok=False, message="fetch failed: " + "a long reason " * 12)
+
+    monkeypatch.setattr("cboard2.tui.run_job", fail)
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    _fixed_rows(
+        app,
+        [_row(f"repo{index}", remote=BEHIND) for index in range(20)],
+        monkeypatch,
+    )
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _settle(app)
+        await pilot.press("A")
+        while app._pulling:  # noqa: SLF001
+            await pilot.pause(0.02)
+        await pilot.pause()
+        box = app.query_one("#summary-box")
+
+        assert _summary(app).splitlines()[0] == "20 failed · esc dismisses"
+        assert box.scroll_y == 0
+        assert box.max_scroll_y > 0
+        assert _table(app).size.height > 10
+
+
+@pytest.mark.asyncio
+async def test_the_question_p_asks_is_shown_and_escape_drops_it_before_the_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def finish(_job: PullJob, **_kwargs: object) -> Outcome:
+        return Outcome(ok=True, message="pulled 1 commit", branch="main")
+
+    monkeypatch.setattr("cboard2.tui.run_job", finish)
+    row = _row("api", remote=BEHIND)
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    _fixed_rows(
+        app,
+        [replace(row, state=replace(row.state, branch="fix/login"))],
+        monkeypatch,
+    )
+
+    async with app.run_test(size=(60, 30)) as pilot:
+        await _settle(app)
+        await pilot.press("A")
+        await _settle(app)
+        await pilot.press("P")
+        await pilot.pause()
+        question = _summary(app)
+        height = app.query_one("#summary-box").size.height
+
+        await pilot.press("escape")
+        result = _summary(app)
+        await pilot.press("escape")
+        dismissed = _summary(app)
+
+    assert question == (
+        "Switch api from fix/login to main and pull?"
+        " P again to go ahead, escape to cancel"
+    )
+    assert height == 2
+    assert result == "api: pulled 1 commit · esc dismisses"
+    assert dismissed.startswith("1 behind")
+
+
+@pytest.mark.asyncio
+async def test_the_summary_says_that_a_remote_read_is_in_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The line does not say "Nothing behind" before the rows show the read."""
+    release = threading.Event()
+    rows = [_row("repo", remote=CURRENT)]
+    seen: list[str] = []
+
+    def slow_read(**_kwargs: object) -> bool:
+        release.wait(timeout=5.0)
+        rows[0] = _row("repo", remote=BEHIND)
+        return True
+
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    _fixed_rows(app, rows, monkeypatch)
+    monkeypatch.setattr(app._board, "read_remote", slow_read)  # noqa: SLF001
+    monkeypatch.setattr(Board, "remote_read_at", 0.0)
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        assert _summary(app) == "Nothing behind"
+        app.poll_remote()
+        await pilot.pause()
+        assert _summary(app) == "checking origins…"
+
+        render = app.render_summary
+
+        def watched() -> None:
+            render()
+            seen.append(_summary(app))
+
+        monkeypatch.setattr(app, "render_summary", watched)
+        release.set()
+        await _settle(app)
+        await pilot.pause()
+
+    assert seen[-1] == "1 behind · A pulls it"
+    assert not any("Nothing behind" in line for line in seen)
+
+
+@pytest.mark.asyncio
+async def test_a_pull_step_rewrites_one_cell(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stepped = threading.Event()
+    release = threading.Event()
+
+    def two_steps(_job: PullJob, *, on_step: Callable[[str], None]) -> Outcome:
+        on_step("fetching")
+        stepped.set()
+        release.wait(timeout=5.0)
+        on_step("updating main")
+        return Outcome(ok=False, message="no")
+
+    monkeypatch.setattr("cboard2.tui.run_job", two_steps)
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    rows = [_row(f"repo{index}", remote=CURRENT) for index in range(30)]
+    _fixed_rows(app, [_row("stale", remote=BEHIND), *rows], monkeypatch)
+    written: list[str] = []
+
+    async with app.run_test(size=(160, 48)) as pilot:
+        await _settle(app)
+        await pilot.press("A")
+        assert await asyncio.to_thread(stepped.wait, 5.0)
+        await pilot.pause()
+        table = _table(app)
+        update = table.update_cell
+
+        def recording(
+            row_key: str,
+            column_key: str,
+            value: str | Text,
+            *,
+            update_width: bool = False,
+        ) -> None:
+            written.append(str(value).strip())
+            update(row_key, column_key, value, update_width=update_width)
+
+        monkeypatch.setattr(table, "update_cell", recording)
+        app.render_rows()
+        assert written == []
+
+        release.set()
+        await _settle(app)
+        await pilot.pause()
+
+    assert written == ["↻ updating main", "✗ failed"]
+
+
+@pytest.mark.asyncio
+async def test_the_behind_rows_take_their_tint_from_the_theme(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+    _fixed_rows(app, [_row("stale", remote=BEHIND)], monkeypatch)
+
+    def tint() -> str:
+        cell = cast("Text", _table(app).get_row_at(0)[REPO])
+        return str(cell.spans[0].style) if cell.spans else ""
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        await pilot.pause()
+        dark = tint()
+        app.theme = "textual-light"
+        await pilot.pause()
+        await pilot.pause()
+        light = tint()
+        app.theme = "ansi-dark"
+        await pilot.pause()
+        await pilot.pause()
+        terminal = tint()
+
+    assert dark.startswith("on #")
+    assert light.startswith("on #")
+    assert light != dark
+    assert terminal == ""
+
+
+def test_columns_do_not_get_narrower_than_the_layout_they_are_held_to() -> None:
+    long = [("a", row_cells(_worst_rows()[0], Look(now=0.0)))]
+    short = [("a", row_cells(_row("a"), Look(now=0.0)))]
+    wide = fit_columns(long, 300, narrow=False)
+
+    assert fit_columns(short, 300, narrow=False, held=wide).widths == wide.widths
+    assert fit_columns(short, 300, narrow=False).widths[REPO] < wide.widths[REPO]
+
+
+def test_a_diverged_branch_says_so_and_is_not_counted_as_behind() -> None:
+    remote = replace(BEHIND_BRANCH, diverged_branch=True)
+    assert _remote(_row("a", remote=remote)) == "diverged"
+
+    default = _row("b", remote=replace(BEHIND, diverged_default=True))
+    aside = replace(default, state=replace(default.state, branch="fix"))
+    assert _remote(aside) == "main diverged"
+    assert _remote(aside, narrow=True) == "diverged"
+
+    line = summary_text(Summary(diverged=1, read=True)).plain
+    assert line == "Nothing to pull · 1 diverged"

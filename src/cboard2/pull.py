@@ -1,4 +1,8 @@
-"""Check out a repo's default branch and pull, as the dashboard's ``P`` key does.
+"""Pull repos: one repo's default branch for ``P``, every behind branch for ``A``.
+
+:func:`pull_default` checks out the default branch and pulls it, as the dashboard's
+``P`` key does. :func:`plan_pulls` and :func:`run_job` are what ``A`` and
+``cboard pull`` use, and change no checkout.
 
 This is the only module in cboard2 that writes to a repo.
 
@@ -12,13 +16,15 @@ The default branch is the first of these that names one:
 
 A caller passing ``move=False`` keeps the checkout: where another branch is checked
 out, ``git fetch origin main:main`` fast-forwards the default branch and HEAD stays
-where the user left it. The dashboard's ``A`` uses it, because one keypress there
-covers every visible repo.
+where the user left it. :func:`run_job` uses it, because one keypress there covers
+every visible repo. A checked-out branch other than the default is updated with
+``git merge --ff-only``, never a rebase, and not at all while an operation is in
+progress.
 
-A fetch waits at most :data:`FETCH_TIMEOUT`. The checkout, the pull and the repair of
-``origin/HEAD``, which asks the origin, wait at most :data:`PULL_TIMEOUT` each. The
-other calls read the local repo and answer in milliseconds. Callers pass ``on_step``
-to be told which step is running.
+A fetch waits at most :data:`FETCH_TIMEOUT`. The checkout, the pull, the merge and
+the repair of ``origin/HEAD``, which asks the origin, wait at most
+:data:`PULL_TIMEOUT` each. The other calls read the local repo and answer in
+milliseconds. Callers pass ``on_step`` to be told which step is running.
 """
 
 from __future__ import annotations
@@ -26,12 +32,17 @@ from __future__ import annotations
 import os
 import subprocess
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from cboard2.gitstate import NO_OPERATION, read_operation
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
+
+    from cboard2.board import Row
 
     type StepRunner = Callable[[Path, Sequence[str]], Step]
     type StepReport = Callable[[str], None]
@@ -92,6 +103,76 @@ class Outcome:
     ok: bool
     message: str
     branch: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PullJob:
+    """What ``A`` and ``cboard pull`` update in one repo.
+
+    ``family`` is the git directory the repo shares with its worktrees. Two jobs of
+    one family must not run at the same time, because both write the same refs.
+    """
+
+    path: Path
+    family: Path
+    default_branch: str | None
+    update_default: bool
+    """Whether to fast-forward the default branch."""
+
+    checkout: str | None = None
+    """The checked-out branch to fast-forward, or None to leave it alone."""
+
+    checkout_remote: str | None = None
+    """The branch on origin that ``checkout`` is updated from."""
+
+
+def plan_pulls(rows: Iterable[Row]) -> list[PullJob]:
+    """Return one job for each row with something to update, in row order.
+
+    A family shares its default branch, so one job updates it: the row that has it
+    checked out, else the first row that is behind. The family's other rows get a job
+    only for their own checked-out branch.
+
+    A checked-out branch is left out while its repo is detached, has an operation in
+    progress or has unmerged paths. A branch that has diverged is left out too: only
+    the user can say how the two sides are combined.
+    """
+    listed = list(rows)
+    updates_default: dict[Path, Path] = {}
+    for row in listed:
+        state, remote = row.state, row.remote
+        if not remote.behind_default:
+            continue
+        if state.branch is not None and state.branch == remote.default_branch:
+            updates_default[state.family] = state.path
+        else:
+            updates_default.setdefault(state.family, state.path)
+
+    jobs: list[PullJob] = []
+    for row in listed:
+        state, remote = row.state, row.remote
+        update_default = (
+            updates_default.get(state.family) == state.path and not row.default_diverged
+        )
+        update_checkout = (
+            remote.behind_branch
+            and not row.branch_diverged
+            and not state.halted
+            and not state.detached
+        )
+        if not (update_default or update_checkout):
+            continue
+        jobs.append(
+            PullJob(
+                path=state.path,
+                family=state.family,
+                default_branch=remote.default_branch,
+                update_default=update_default,
+                checkout=remote.branch if update_checkout else None,
+                checkout_remote=remote.branch_remote if update_checkout else None,
+            ),
+        )
+    return jobs
 
 
 def run_step(root: Path, args: Sequence[str]) -> Step:
@@ -167,6 +248,163 @@ def pull_default(
         return moved
 
     return _pull(root, branch, runner, on_step)
+
+
+@dataclass(frozen=True, slots=True)
+class _Update:
+    """What happened to one branch of a job.
+
+    ``count`` is the number of commits that arrived, or None when ``message`` says
+    what happened instead.
+    """
+
+    branch: str
+    ok: bool = True
+    count: int | None = None
+    message: str = ""
+
+
+def run_job(
+    job: PullJob,
+    *,
+    runner: StepRunner = run_step,
+    on_step: StepReport = lambda _step: None,
+) -> Outcome:
+    """Update the branches ``job`` names, without changing which one is checked out.
+
+    Both branches are tried, whatever happens to the first. ``ok`` is True only when
+    every one of them is up to date, and the message names each, failures first.
+    """
+    if not runner(job.path, ("rev-parse", "--git-dir")).ok:
+        return Outcome(ok=False, message="not a git repository")
+
+    updates: list[_Update] = []
+    if job.update_default:
+        updates.append(_update_default(job, runner, on_step))
+    if job.checkout is not None and job.checkout_remote is not None:
+        updates.append(
+            _update_checkout(
+                job.path, job.checkout, job.checkout_remote, runner, on_step
+            ),
+        )
+    return Outcome(
+        ok=all(update.ok for update in updates),
+        message=_combined(updates),
+        branch=job.default_branch,
+    )
+
+
+def _update_default(job: PullJob, runner: StepRunner, on_step: StepReport) -> _Update:
+    """Bring the default branch up to date through :func:`pull_default`.
+
+    Another worktree that has the branch checked out is a failure here: ``ok`` would
+    report a branch as up to date that is still behind.
+    """
+    root = job.path
+    branch = job.default_branch or find_default_branch(root, runner)
+    if branch is None:
+        return _Update("", ok=False, message="no default branch found")
+    if _current_branch(root, runner) != branch:
+        worktree = _checked_out_in(root, branch, runner)
+        if worktree is not None:
+            message = f"{branch} is checked out in {worktree.name}, not updated"
+            return _Update(branch, ok=False, message=message)
+
+    before = _ref_sha(root, branch, runner)
+    outcome = pull_default(
+        root, default_branch=branch, move=False, runner=runner, on_step=on_step
+    )
+    if not outcome.ok:
+        return _Update(branch, ok=False, message=outcome.message)
+    return _updated(root, branch, branch, before, runner)
+
+
+def _update_checkout(
+    root: Path,
+    branch: str,
+    remote_branch: str,
+    runner: StepRunner,
+    on_step: StepReport,
+) -> _Update:
+    """Fast-forward the checked-out ``branch`` to ``remote_branch`` on origin.
+
+    The checkout is read after the fetch, which can take a minute, and right before
+    the merge: a rebase started in between leaves HEAD detached, and the merge would
+    move it. ``--no-autostash`` overrides ``merge.autoStash``, which would stash the
+    user's changes and could stop on a conflict when they are applied again.
+    """
+    on_step(f"fetching {remote_branch}")
+    fetched = runner(root, ("fetch", ORIGIN, f"refs/heads/{remote_branch}"))
+    if not fetched.ok:
+        message = _reason(f"could not fetch {remote_branch}", fetched)
+        return _Update(branch, ok=False, message=message)
+
+    if _current_branch(root, runner) != branch:
+        message = f"{branch} is no longer checked out, not updated"
+        return _Update(branch, ok=False, message=message)
+    located = runner(root, ("rev-parse", "--absolute-git-dir"))
+    if not located.ok:
+        message = _reason(f"could not update {branch}", located)
+        return _Update(branch, ok=False, message=message)
+    operation = read_operation(Path(located.out.strip()))
+    if operation != NO_OPERATION:
+        message = f"{operation} in progress, {branch} not updated"
+        return _Update(branch, ok=False, message=message)
+
+    before = _ref_sha(root, branch, runner)
+    on_step(f"updating {branch}")
+    merged = runner(root, ("merge", "--ff-only", "--no-autostash", "FETCH_HEAD"))
+    if not merged.ok:
+        message = f"could not fast-forward {branch}: {_complaint(merged)}"
+        return _Update(branch, ok=False, message=message)
+    return _updated(root, branch, remote_branch, before, runner)
+
+
+def _updated(
+    root: Path,
+    branch: str,
+    remote_branch: str,
+    before: str | None,
+    runner: StepRunner,
+) -> _Update:
+    """Count what arrived on ``branch`` since it pointed to ``before``.
+
+    Counted up to the origin's tip, not the local one: a rebase gives the user's own
+    commits new shas, and they would be counted as new.
+    """
+    if before is None:
+        return _Update(branch, message=f"fetched {branch}")
+    tip = f"refs/remotes/{ORIGIN}/{remote_branch}"
+    counted = runner(root, ("rev-list", "--count", f"{before}..{tip}")).out.strip()
+    if not counted.isdigit():
+        return _Update(branch, message=f"updated {branch}")
+    return _Update(branch, count=int(counted))
+
+
+def _combined(updates: Sequence[_Update]) -> str:
+    """Return one message for every branch of a job, failures first.
+
+    The count comes first in each part, because the dashboard's table shows only the
+    start of the message.
+    """
+    alone = len(updates) == 1
+    parts: list[str] = []
+    for update in sorted(updates, key=lambda update: update.ok):
+        if update.count is None:
+            parts.append(update.message)
+        elif update.count == 0:
+            parts.append(f"{update.branch} already up to date")
+        else:
+            plural = "" if update.count == 1 else "s"
+            noun = f" commit{plural}" if alone else ""
+            parts.append(f"{update.count} new{noun} on {update.branch}")
+    return "; ".join(parts) or "nothing to update"
+
+
+def _current_branch(root: Path, runner: StepRunner) -> str | None:
+    """Return the checked-out branch, or None on a detached HEAD."""
+    step = runner(root, ("symbolic-ref", "--short", "HEAD"))
+    return step.out.strip() or None if step.ok else None
 
 
 def _fast_forward(
@@ -402,6 +640,31 @@ def _reason(prefix: str, step: Step) -> str:
     """Return ``prefix`` with git's own first line of complaint, when it gave one."""
     detail = _first_line(step)
     return f"{prefix}: {detail}" if detail else prefix
+
+
+def _complaint(step: Step) -> str:
+    """Return the line on which git says why a merge stopped.
+
+    The first line is not it: git prints ``Updating a1b2..c3d4`` on stdout before it
+    refuses to overwrite a changed file, and hints before it refuses a branch that
+    has diverged.
+    """
+    lines = step.err.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith(("error: ", "fatal: ")):
+            continue
+        # Git lists the files it would overwrite on the lines after, each after a tab.
+        files = [
+            name.strip()
+            for name in takewhile(
+                lambda text: text.startswith("\t"), lines[index + 1 :]
+            )
+        ]
+        if files:
+            more = f" and {len(files) - 1} more" if len(files) > 1 else ""
+            return f"incoming commits change {files[0]}{more} (uncommitted changes)"
+        return line.split(": ", 1)[1]
+    return _first_line(step) or "git gave no reason"
 
 
 def _first_line(step: Step) -> str:

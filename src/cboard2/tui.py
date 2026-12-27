@@ -10,18 +10,17 @@ from __future__ import annotations
 
 import heapq
 import time
-from collections import deque
-from dataclasses import dataclass, replace
-from functools import lru_cache
+from collections import Counter, deque
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, cast
-from zlib import crc32
 
 from rich.cells import cell_len
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
+from textual.color import Color
 from textual.containers import VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
@@ -30,51 +29,51 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 from textual.widgets.data_table import CellDoesNotExist, RowDoesNotExist
 from textual.worker import (
     NoActiveWorker,
+    Worker,
     get_current_worker,  # pyright: ignore[reportUnknownVariableType]
 )
 
-from cboard2 import rowtext
 from cboard2.activity import branches
 from cboard2.board import group_families
 from cboard2.config import ConfigError, config_path
 from cboard2.configwrite import toggled, write_dormant
 from cboard2.discovery import main_name
 from cboard2.gitstate import NO_OPERATION
-from cboard2.pull import Outcome, pull_default
-from cboard2.remote import (
-    CHECKS_FAILING,
-    ORIGIN,
-    checks_mark,
-    origin_key,
-    worst_checks,
-)
+from cboard2.pull import Outcome, PullJob, plan_pulls, pull_default, run_job
+from cboard2.remote import CHECKS_FAILING, ORIGIN, checks_mark
 from cboard2.rowtext import relative
+from cboard2.tablecells import (
+    FOLD_PREFIX,
+    NARROW_BELOW,
+    Fold,
+    Layout,
+    Look,
+    PullStatus,
+    Summary,
+    count_slots,
+    fit_columns,
+    fitted,
+    fitted_rows,
+    headings,
+    origin_style,
+    summary_text,
+    table_cells,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Container, Iterable, Sequence
 
-    from textual.worker import Worker
-
     from cboard2.board import Board, Row
     from cboard2.remote import PullRequest
 
-_COLUMNS = (
-    "Repo",
-    "Branch",
-    "HEAD",
-    "Last commit",
-    "State",
-    "↑↓",
-    "Remote",
-    "PR",
-    "Active",
-)
+type Paint = tuple[str, str, tuple[tuple[int, int, str], ...]]
+"""A cell's text, its style, and the start, end and style of each styled part."""
 
-type Painted = dict[str, tuple[tuple[str, str], ...]]
-"""The text and style last written per cell, so only changed cells are rewritten.
+type Painted = dict[str, tuple[Paint, ...]]
+"""What was last written per cell, so only changed cells are rewritten.
 
-The style is stored with the text because a cell can keep its text and change
-color, as the repo name does when its origin changes.
+The styles are stored with the text because a cell can keep its text and change
+color, as the bar beside a repo name does when its origin changes.
 """
 
 _SORTS = ("recent", "name", "dirty")
@@ -93,8 +92,14 @@ _WINDOWS: tuple[tuple[str, float | None], ...] = (
 _WORKTREE_LIMIT = 5
 """Worktree rows rendered per repo before the rest are collapsed into one fold row."""
 
-_FOLD_PREFIX = "fold:"
-"""Prefix marking a table row key as a fold row rather than a repo path."""
+_REMOTE_GROUP = "remote"
+"""Worker group of the remote reads."""
+
+_TABLE_EDGES = 2
+"""Columns beside the table's cells: its left padding and its vertical scrollbar."""
+
+_TINT_SHARES = (0.16, 0.11)
+"""How much of the theme's warning color the behind-first rows get, even and odd."""
 
 _PULL_LIMIT = 4
 """Pulls allowed in flight at once.
@@ -107,21 +112,6 @@ _DETAIL_FILE_LIMIT = 40
 _DETAIL_ENTRY_LIMIT = 15
 _ACTIVITY_LIMIT = 200
 _ACTIVITY_COLUMNS = ("When", "Repo", "Verb", "Detail")
-
-
-@dataclass(frozen=True, slots=True)
-class Fold:
-    """The fold row under a repo with more worktrees than ``worktree_limit``."""
-
-    family: Path
-    total: int
-    hidden: int
-    """Worktrees left off the table, and zero while the family is expanded."""
-
-    @property
-    def key(self) -> str:
-        """The table row key, which no repo path collides with."""
-        return f"{_FOLD_PREFIX}{self.family}"
 
 
 def cap_worktrees(
@@ -244,127 +234,6 @@ def _name_key(row: Row) -> tuple[str, int, str]:
     return main_name(state.main_git_dir).lower(), 1, state.name.lower()
 
 
-def branch_text(row: Row) -> Text:
-    """Render the branch, marking a detached HEAD or an unreadable repo."""
-    state = row.state
-    if not state.readable:
-        style = "red"
-    elif state.detached:
-        style = "yellow"
-    else:
-        style = "" if state.branch else "dim"
-    return Text(rowtext.branch_text(row), style=style)
-
-
-def head_text(row: Row) -> Text:
-    """Render HEAD's subject, truncated to the column width."""
-    style = "" if row.state.head_subject else "dim"
-    return Text(rowtext.head_text(row), style=style)
-
-
-def state_text(row: Row) -> Text:
-    """Render the operation in progress, the dirty counts and the stash entries.
-
-    Red for a repo with an operation in progress or an unmerged path: that
-    one has to be finished before anything else in it can move. A repo whose
-    only mark is a stash reads dim, like a clean one.
-    """
-    state = row.state
-    if state.halted:
-        style = "red"
-    elif state.dirty:
-        style = "yellow"
-    else:
-        style = "dim"
-    return Text(rowtext.state_text(row), style=style)
-
-
-def ahead_behind_text(row: Row) -> Text:
-    """Render the distance from upstream, or a dash when level."""
-    state = row.state
-    if state.ahead == 0 and state.behind == 0:
-        return Text(rowtext.ahead_behind_text(row), style="dim")
-    style = "cyan" if state.ahead else "magenta"
-    return Text(rowtext.ahead_behind_text(row), style=style)
-
-
-_ORIGIN_COLORS = (
-    "#5f87af",
-    "#87af5f",
-    "#af5f87",
-    "#d7875f",
-    "#5faf87",
-    "#af87d7",
-    "#afaf5f",
-    "#5fafd7",
-    "#d75f87",
-    "#af875f",
-    "#87d7af",
-    "#8787d7",
-)
-"""Colors a repo name takes, one per origin host and owner.
-
-Mid-tone, so they stay readable on a light terminal and on a dark one, and
-clear of the colors the other columns use for meaning: yellow for behind the
-origin, cyan for ahead and for the PR count, magenta for behind the upstream.
-"""
-
-
-@lru_cache(maxsize=256)
-def _origin_color(key: str) -> str:
-    """Return the color for an origin key, hashing each distinct key once.
-
-    ``remote.origin`` changes only when a repo is first named or on a remote read, so
-    the same handful of keys comes back on every row of every render.
-    """
-    return _ORIGIN_COLORS[crc32(key.encode()) % len(_ORIGIN_COLORS)]
-
-
-def origin_style(row: Row) -> str:
-    """Return the color for this repo's origin owner, or "" when it has no origin.
-
-    Repos under the same host and owner share a color, so a glance down the
-    name column groups them. crc32 rather than ``hash`` keeps a repo the same
-    color between runs, which the salted builtin would not.
-    """
-    origin = row.remote.origin
-    key = None if origin is None else origin_key(origin)
-    if key is None:
-        return ""
-    return _origin_color(key)
-
-
-def remote_text(row: Row) -> Text:
-    """Render which branch is behind its branch on origin.
-
-    A merged pull request reads green: the work on this branch is over, which
-    is what the user does something about next.
-    """
-    remote = row.remote
-    if remote.branch_merged_pr is not None:
-        style = "green"
-    elif remote.behind_branch or (remote.default_answered and remote.behind_default):
-        style = "yellow"
-    else:
-        style = "dim"
-    return Text(rowtext.remote_text(row), style=style)
-
-
-def pr_text(row: Row) -> Text:
-    """Render the user's own open pull requests and the review-requested count.
-
-    Red when one of their own pull requests is failing its checks, which is the state in
-    this cell they have to act on themselves.
-    """
-    remote = row.remote
-    worst = worst_checks(remote.prs)
-    label = rowtext.pr_text(row, worst)
-    answered = remote.prs_answered or remote.review_prs_answered
-    if not answered or not (remote.prs or remote.review_prs):
-        return Text(label, style="dim")
-    return Text(label, style="red" if worst == CHECKS_FAILING else "cyan")
-
-
 def pr_content(pr: PullRequest, now: float) -> Content:
     """Return one pull request as a linked heading and a dim detail line.
 
@@ -410,89 +279,15 @@ def _linkable(url: str) -> bool:
     return bool(url) and "'" not in url
 
 
-def active_text(row: Row, now: float) -> Text:
-    """Render when the repo was last active, and how old a dormant reading is.
-
-    A dormant repo is polled once per ``dormant_interval``, so its row would
-    otherwise read as current when it is not.
-    """
-    label = relative(now - row.active_at)
-    if not row.state.dormant:
-        return Text(label)
-    age = relative(now - row.state.polled_at)
-    return Text(f"{label} (read {age})", style="dim")
+def _paint(cell: Text) -> Paint:
+    """Return what a cell shows, in the form a repaint compares."""
+    spans = tuple((span.start, span.end, str(span.style)) for span in cell.spans)
+    return cell.plain, str(cell.style), spans
 
 
-def row_cells(row: Row, now: float, *, colors: bool = True) -> tuple[Text, ...]:
-    """Render one repo as the cells of a table row.
-
-    ``colors`` off leaves the name uncolored, which is what
-    ``origin_colors = false`` asks for.
-    """
-    state = row.state
-    exists = Path(state.path).exists()
-    name = origin_style(row) if colors else ""
-    return (
-        Text(
-            state.row_label if exists else f"✗ {state.row_label.lstrip()}",
-            style=name if exists else "strike dim",
-        ),
-        branch_text(row),
-        head_text(row),
-        Text(
-            "—" if state.head_time is None else relative(now - state.head_time),
-            style="dim" if state.head_time is None else "",
-        ),
-        state_text(row),
-        ahead_behind_text(row),
-        remote_text(row),
-        pr_text(row),
-        active_text(row, now),
-    )
-
-
-def fold_cells(fold: Fold) -> tuple[Text, ...]:
-    """Render a fold row: the hidden count, and the key that changes it."""
-    if fold.hidden:
-        plural = "" if fold.hidden == 1 else "s"
-        label = f"  ⑂ {fold.hidden} more worktree{plural}"
-        action = "enter to expand"
-    else:
-        label = f"  ⑂ {fold.total} worktrees"
-        action = "enter to collapse"
-    blanks = (Text("") for _ in range(len(_COLUMNS) - 2))
-    return (Text(label, style="dim"), Text(action, style="dim"), *blanks)
-
-
-def column_widths(cells: Sequence[tuple[str, tuple[Text, ...]]]) -> list[int]:
-    """Return the width each column needs for ``cells``, header included.
-
-    Textual grows an auto-width column when a row is added and leaves it alone
-    when a cell is overwritten, so :meth:`CboardApp.write_changed` compares
-    against these to find when a cell no longer fits.
-    """
-    widths = [cell_len(label) for label in _COLUMNS]
-    for _, row in cells:
-        for index, cell in enumerate(row):
-            widths[index] = max(widths[index], cell_len(cell.plain))
-    return widths
-
-
-def _paint(cell: Text) -> tuple[str, str]:
-    """Return what a cell shows, as the pair a repaint compares."""
-    return cell.plain, str(cell.style)
-
-
-def painted_row(
-    entry: Row | Fold,
-    now: float,
-    *,
-    colors: bool = True,
-) -> tuple[str, tuple[Text, ...]]:
-    """Return the table key and cells for a repo row or a fold row."""
-    if isinstance(entry, Fold):
-        return entry.key, fold_cells(entry)
-    return str(entry.state.path), row_cells(entry, now, colors=colors)
+def _entry_key(entry: Row | Fold) -> str:
+    """Return the table row key of a repo row or a fold row."""
+    return entry.key if isinstance(entry, Fold) else str(entry.state.path)
 
 
 def worker_cancelled() -> bool:
@@ -640,11 +435,12 @@ class DetailScreen(ModalScreen[None]):
                 self._default_line(),
             )
         if remote.behind_branch:
+            verb = self._verb(self._row.branch_diverged)
             return Content.assemble(
                 label,
                 "  ",
                 (
-                    f"this branch is behind {ORIGIN}/{remote.branch_remote}",
+                    f"this branch {verb} {ORIGIN}/{remote.branch_remote}",
                     "yellow",
                 ),
                 "\n",
@@ -654,6 +450,10 @@ class DetailScreen(ModalScreen[None]):
             )
         return Content.assemble(label, "  ", self._default_line())
 
+    @staticmethod
+    def _verb(diverged: bool) -> str:  # noqa: FBT001
+        return "has diverged from" if diverged else "is behind"
+
     def _default_line(self) -> Content:
         """Return whether the default branch is behind origin, without the label."""
         remote = self._row.remote
@@ -661,7 +461,8 @@ class DetailScreen(ModalScreen[None]):
             return Content.assemble(
                 (
                     (
-                        f"{remote.default_branch} is behind "
+                        f"{remote.default_branch} "
+                        f"{self._verb(self._row.default_diverged)} "
                         f"{ORIGIN}/{remote.default_branch}"
                     ),
                     "yellow",
@@ -826,6 +627,18 @@ class CboardApp(App[None]):
     CSS = """
     DataTable {
         height: 1fr;
+        padding-left: 1;
+        scrollbar-size-vertical: 1;
+    }
+    DataTable > .datatable--header {
+        background: $surface;
+        color: $text-muted;
+        text-style: none;
+    }
+    DataTable > .datatable--cursor, DataTable:focus > .datatable--cursor {
+        background: $primary 45%;
+        color: $text;
+        text-style: none;
     }
     NameFilter {
         display: none;
@@ -833,10 +646,22 @@ class CboardApp(App[None]):
     NameFilter.open {
         display: block;
     }
+    #summary-box {
+        display: none;
+        height: auto;
+        max-height: 40%;
+        padding: 0 1;
+        background: $panel;
+        scrollbar-size-vertical: 1;
+    }
+    #summary-box.asking {
+        background: $warning-muted;
+    }
     """
     """Without a height the table stops at its last row, leaving its own
     horizontal scrollbar stranded mid-screen above the footer. The filter is
-    laid out above the table and takes its row only while ``/`` has opened it."""
+    laid out above the table and takes its row only while ``/`` has opened it. The
+    summary grows with the number of failed pulls, and scrolls past 40%."""
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
@@ -853,6 +678,7 @@ class CboardApp(App[None]):
         Binding("a", "open_activity", "Activity"),
         Binding("r", "refresh_now", "Poll"),
         Binding("R", "refresh_all", "Poll all"),
+        Binding("escape", "dismiss_result", "Dismiss", show=False),
     ]
 
     def __init__(
@@ -878,27 +704,47 @@ class CboardApp(App[None]):
         self._sort = _SORTS[0]
         self._window_index = 0
         self._painted: Painted = {}
-        self._widths: list[int] = [cell_len(label) for label in _COLUMNS]
+        self._layout: Layout | None = None
+        self._narrow = False
         self._screen_keys: tuple[str, ...] = ()
         self._reorder = True
+        self._front: frozenset[Path] = frozenset()
+        self._order: dict[Path, int] | None = None
+        self._read_unshown = False
+        self._summary_shown = Text()
+        self._switch_asked: tuple[Path, str | None] | None = None
         self._pulling: set[Path] = set()
-        self._pull_queue: deque[tuple[Path, str | None, bool]] = deque()
-        self._pull_steps: dict[Path, str] = {}
-        self._pulls_running: set[Path] = set()
+        self._pull_queue: deque[tuple[PullJob, bool]] = deque()
+        self._pulls_running: dict[Path, Path] = {}  # repo path to its family
+        self._pulls: dict[Path, PullStatus] = {}  # kept until the result is dismissed
         self._expanded: set[Path] = set()
 
     def compose(self) -> ComposeResult:
-        """Lay out the header, name filter, repo table and footer."""
+        """Lay out the header, name filter, summary line, repo table and footer.
+
+        The table keeps a cell's own text color on the selected row, so the cursor
+        does not hide which counts are red.
+        """
         yield Header()
         yield NameFilter(placeholder="repo name…", id="name-filter")
-        yield DataTable[str | Text](zebra_stripes=True)
+        with VerticalScroll(id="summary-box", can_focus=False):
+            yield Static(id="summary")
+        yield DataTable[str | Text](
+            zebra_stripes=True,
+            cursor_type="row",
+            cell_padding=0,
+            cursor_foreground_priority="renderable",
+            cursor_background_priority="css",
+        )
         yield Footer()
 
+    def on_resize(self) -> None:
+        """Fit the columns to the new width, which ``size`` has after this message."""
+        self.call_next(self.render_rows)
+
     def on_mount(self) -> None:
-        """Add columns, poll once, then poll on the interval."""
-        table = cast("DataTable[str | Text]", self.query_one(DataTable))
-        table.cursor_type = "row"
-        table.add_columns(*_COLUMNS)
+        """Poll once, then poll on the interval."""
+        self.theme_changed_signal.subscribe(self, lambda _theme: self.render_rows())
         self.poll()
         self.set_interval(self._refresh_interval, self.poll)
         if self._board.config.remote:
@@ -924,7 +770,7 @@ class CboardApp(App[None]):
             return
         self.call_from_thread(self.apply_rows, rows)
 
-    @work(thread=True, exclusive=True, group="remote")
+    @work(thread=True, exclusive=True, group=_REMOTE_GROUP)
     def poll_remote(self, *, force: bool = False) -> None:
         """Read the origins in its own worker, then poll so the rows pick it up.
 
@@ -939,7 +785,16 @@ class CboardApp(App[None]):
             self.call_from_thread(self.worker_failed, "remote read", exc)
             return
         if changed and not worker_cancelled():
-            self.call_from_thread(self.poll)
+            self.call_from_thread(self.show_read)
+
+    def show_read(self) -> None:
+        """Poll after a remote read that changed something.
+
+        Until the poll's rows arrive the read counts as in progress, because the line
+        above the table would otherwise say that nothing is behind.
+        """
+        self._read_unshown = True
+        self.poll()
 
     def worker_failed(self, what: str, exc: BaseException) -> None:
         """Report a worker's exception on the UI thread.
@@ -947,6 +802,7 @@ class CboardApp(App[None]):
         Textual runs with ``exit_on_error``, so an exception left to escape a
         worker body closes the dashboard.
         """
+        self._read_unshown = False
         self.notify(f"{what} failed: {exc}", severity="error", timeout=10.0)
 
     def apply_rows(self, rows: Sequence[Row]) -> None:
@@ -957,8 +813,18 @@ class CboardApp(App[None]):
         :meth:`visible_rows` explains.
         """
         self._rows = list(rows)
+        self._read_unshown = False
         self.forget_absent()
+        if self._order is None:
+            front = self.behind_families()
+            if front != self._front:
+                self._front = front
+                self._reorder = True
         self.render_rows()
+
+    def behind_families(self) -> frozenset[Path]:
+        """Return the families with a repo that ``A`` would pull."""
+        return frozenset(job.family for job in plan_pulls(self._rows))
 
     def forget_absent(self) -> None:
         """Drop expansion and pull state for repos the last walk no longer found.
@@ -969,20 +835,61 @@ class CboardApp(App[None]):
         stops a second ``P`` on the same repo.
         """
         self._expanded &= {row.state.family for row in self._rows}
-        busy = self._pulls_running | {path for path, *_ in self._pull_queue}
+        busy = {*self._pulls_running, *(job.path for job, _ in self._pull_queue)}
         self._pulling &= {row.state.path for row in self._rows} | busy
 
     def visible_rows(self) -> list[Row]:
-        """Return the rows the filters and sort leave on screen.
+        """Return the rows on screen: the matching ones, and those of the pull shown.
 
-        The most-recently-active sort is skipped rather than run:
-        :meth:`Board.refresh` already sorted on ``active_at`` and grouped the
-        families, and :func:`filter_rows` only drops rows, which leaves both
-        intact. Every other order re-sorts, so it groups again.
+        A repo that was pulled stays until its result is dismissed, also when a
+        filter such as "behind only" stops matching it.
         """
+        kept = self.matching_rows()
+        if self._pulls:
+            matching = {row.state.path for row in kept}
+            kept = [
+                row
+                for row in self._rows
+                if row.state.path in matching or row.state.path in self._pulls
+            ]
+        return self.ordered(kept)
+
+    def ordered(self, rows: Sequence[Row]) -> list[Row]:
+        """Return the rows in the held order, or else in the selected sort order.
+
+        The default sort has the families that are behind first, and the most
+        recently active first within both parts. Its rows are not sorted here:
+        :meth:`Board.refresh` already sorted on ``active_at`` and grouped the
+        families, and dropping rows leaves both intact.
+        """
+        order = self._order
+        if order is not None:
+            end = len(order)
+            return group_families(
+                sorted(rows, key=lambda row: order.get(row.state.path, end)),
+            )
+        if self._sort != "recent":
+            return sort_rows(rows, self._sort)
+        return sorted(rows, key=lambda row: row.state.family not in self._front)
+
+    def hold_order(self, shown: Iterable[str]) -> None:
+        """Keep the rows in place until the result of the pull is dismissed.
+
+        A pull changes both what the default sort uses: when the repo was last active
+        and whether it is behind. ``shown`` is the row keys on screen, which are first
+        in the held order. An order that is held already is left as it is.
+        """
+        if self._order is not None:
+            return
+        paths = [Path(key) for key in shown if not key.startswith(FOLD_PREFIX)]
+        paths += [row.state.path for row in self.ordered(self._rows)]
+        self._order = {path: index for index, path in enumerate(dict.fromkeys(paths))}
+
+    def matching_rows(self) -> list[Row]:
+        """Return the rows that match every filter, in the order of the last poll."""
         _, window = _WINDOWS[self._window_index]
         since = None if window is None else self._clock() - window
-        kept = filter_rows(
+        return filter_rows(
             self._rows,
             name=self._name_filter,
             dirty_only=self._dirty_only,
@@ -991,9 +898,6 @@ class CboardApp(App[None]):
             prs_only=self._prs_only,
             since=since,
         )
-        if self._sort == "recent":
-            return kept
-        return sort_rows(kept, self._sort)
 
     def render_rows(self) -> None:
         """Write the changed cells, and rebuild only when the row set changes.
@@ -1007,47 +911,180 @@ class CboardApp(App[None]):
         except NoMatches:
             return  # screen torn down mid-poll; nothing to draw
 
-        visible = cap_worktrees(
-            self.visible_rows(),
-            expanded=self._expanded,
-            limit=self._board.config.worktree_limit,
-        )
-        now = self._clock()
-        cells = [
-            painted_row(entry, now, colors=self._board.config.origin_colors)
-            for entry in visible
-        ]
-        keys = tuple(key for key, _ in cells)
-        folds = [entry for entry in visible if isinstance(entry, Fold)]
+        visible = {
+            _entry_key(entry): entry
+            for entry in cap_worktrees(
+                self.visible_rows(),
+                expanded=self._expanded,
+                limit=self._board.config.worktree_limit,
+            )
+        }
+        moved = self._reorder or set(visible) != set(self._screen_keys)
+        if moved:
+            self._screen_keys = tuple(visible)
+        # In screen order, which decides the tint and the lines between worktrees.
+        entries = [visible[key] for key in self._screen_keys]
 
-        if self._reorder or set(keys) != set(self._screen_keys):
-            self.rebuild(table, cells)
-            self._screen_keys = keys
+        narrow = self.size.width < NARROW_BELOW
+        look = Look(
+            now=self._clock(),
+            narrow=narrow,
+            colors=self._board.config.origin_colors,
+            slots=count_slots(entries),
+        )
+        raw = table_cells(entries, look, self._pulls)
+        layout = fit_columns(
+            raw,
+            self.size.width - _TABLE_EDGES,
+            narrow=narrow,
+            held=self.held_layout(moved=moved, narrow=narrow),
+        )
+        cells = fitted_rows(
+            raw,
+            entries,
+            layout,
+            front=self._front,
+            tints=self.tints(),
+        )
+        if moved or self._layout is None or layout.widths != self._layout.widths:
+            self.rebuild(table, cells, layout, headings(narrow=narrow))
         else:
             self.write_changed(table, cells)
 
+        self._layout = layout
+        self._narrow = narrow
         self._painted = {key: tuple(_paint(cell) for cell in row) for key, row in cells}
         self._reorder = False
+        folds = [entry for entry in entries if isinstance(entry, Fold)]
         self.sub_title = self.status_text(
-            len(visible) - len(folds),
+            len(entries) - len(folds),
             sum(fold.hidden for fold in folds),
         )
+        self.render_summary()
+
+    def held_layout(self, *, moved: bool, narrow: bool) -> Layout | None:
+        """Return the layout whose column widths the next render must not go under.
+
+        None when the rows are laid out afresh: on a key that sorts or filters, and
+        when a resize changes which cells are shortened. While a pull or its
+        result is shown, the widths are kept through every key as well.
+        """
+        if narrow != self._narrow or (moved and not self._pulls):
+            return None
+        return self._layout
+
+    def tints(self) -> tuple[str, str]:
+        """Return the backgrounds of even and odd rows in the behind-first block.
+
+        Mixed from the theme's own colors, so the rows stay readable on a light
+        theme. A theme that uses the terminal's colors gets no tint: those have no
+        RGB value to mix.
+        """
+        variables = self.theme_variables
+        surface = Color.parse(variables["surface"])
+        warning = Color.parse(variables["warning"])
+        if surface.ansi is not None or warning.ansi is not None:
+            return "", ""
+        even, odd = (surface.blend(warning, share).hex6 for share in _TINT_SHARES)
+        return f"on {even}", f"on {odd}"
+
+    def render_summary(self) -> None:
+        """Write the line above the table: ``P``'s question, or the state of the pulls.
+
+        The line is hidden when there is nothing to report, which is the case with
+        ``remote`` off.
+        """
+        try:
+            line = self.query_one("#summary", Static)
+            box = self.query_one("#summary-box")
+        except NoMatches:
+            return
+        question = self.switch_question()
+        text = (
+            summary_text(self.summary())
+            if question is None
+            else Text(question, style="bold")
+        )
+        box.set_class(question is not None, "asking")
+        box.display = bool(text.plain)
+        if self._summary_shown != text:
+            self._summary_shown = text
+            line.update(text)
+
+    def summary(self) -> Summary:
+        """Return what the line above the table reports."""
+        states = {row.state.path: row.state for row in self._rows}
+        labels = {
+            path: states[path].label if path in states else path.name
+            for path in self._pulls
+        }
+        shared = Counter(labels.values())
+        planned = {
+            job.path
+            for job in plan_pulls(self.matching_rows())
+            if job.path not in self._pulls
+        }
+        everywhere = {
+            job.path for job in plan_pulls(self._rows) if job.path not in self._pulls
+        }
+        unread = {
+            row.state.family
+            for row in self._rows
+            if row.remote.origin is not None and not row.remote.default_answered
+        }
+        diverged = sum(row.branch_diverged for row in self._rows)
+        diverged += len(
+            {row.state.family for row in self._rows if row.default_diverged},
+        )
+        return Summary(
+            diverged=diverged,
+            pulls=[
+                # Two repos can have the same directory name.
+                (label if shared[label] == 1 else str(path), self._pulls[path])
+                for path, label in labels.items()
+            ],
+            ready=len(planned),
+            hidden=max(0, len(everywhere) - len(planned)),
+            checking=self.checking_origins(),
+            unread=len(unread) if self._board.config.remote else 0,
+            read=self._board.remote_read_at is not None,
+        )
+
+    def checking_origins(self) -> bool:
+        """Return True until the rows show the remote read that is in progress."""
+        return self._read_unshown or any(
+            worker.group == _REMOTE_GROUP and not worker.is_finished
+            for worker in cast("Iterable[Worker[object]]", self.workers)
+        )
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        """Update the line above the table when a remote read starts or ends."""
+        worker = cast(
+            "Worker[object]",
+            event.worker,  # pyright: ignore[reportUnknownMemberType]
+        )
+        if worker.group == _REMOTE_GROUP:
+            self.render_summary()
 
     def rebuild(
         self,
         table: DataTable[str | Text],
         cells: Sequence[tuple[str, tuple[Text, ...]]],
+        layout: Layout,
+        labels: Sequence[str],
     ) -> None:
-        """Clear and re-add every row, restoring the cursor and the scroll offset.
+        """Clear and re-add every column and row, keeping the cursor and the scroll.
 
         Clearing resets both, so both are read first and put back after.
         """
         selected = cursor_key(table)
         offset = table.scroll_offset
-        table.clear()
+        table.clear(columns=True)
+        for index, label in enumerate(labels):
+            heading = fitted(Text(label), index, layout)
+            table.add_column(heading, width=cell_len(heading.plain))
         for key, row in cells:
             table.add_row(*row, key=key)
-        self._widths = column_widths(cells)
         restore_cursor(table, selected)
         table.scroll_to(offset.x, offset.y, animate=False)
 
@@ -1058,23 +1095,15 @@ class CboardApp(App[None]):
     ) -> None:
         """Overwrite only the cells whose text or style differs from what was rendered.
 
-        A cell wider than its column asks for the width back: the table opens
-        before the first remote read, so ``PR`` starts at the width of its header
-        and every longer reading after it would be cut. The ask is limited to
-        cells that grew, because a narrower one sends Textual over every cell in
-        the column, and the age columns shorten on the poll.
+        Every cell fits its column already: :func:`fit_columns` gives other widths
+        when one does not, and :meth:`render_rows` then rebuilds the table.
         """
         columns = list(table.columns)
         for key, row in cells:
             previous = self._painted.get(key)
             for index, cell in enumerate(row):
-                if previous is not None and previous[index] == _paint(cell):
-                    continue
-                width = cell_len(cell.plain)
-                grew = width > self._widths[index]
-                if grew:
-                    self._widths[index] = width
-                table.update_cell(key, columns[index], cell, update_width=grew)
+                if previous is None or previous[index] != _paint(cell):
+                    table.update_cell(key, columns[index], cell)
 
     def status_text(self, visible: int, folded: int = 0) -> str:
         """Describe what the table is showing, for the header's subtitle.
@@ -1102,7 +1131,6 @@ class CboardApp(App[None]):
             parts.append(f"active <{label}")
         if folded:
             parts.append(f"{folded} worktrees collapsed")
-        parts.extend(f"{path.name} {step}" for path, step in self._pull_steps.items())
         read_at = self._board.remote_read_at
         if read_at is not None:
             parts.append(f"remote read {relative(self._clock() - read_at)}")
@@ -1173,11 +1201,24 @@ class CboardApp(App[None]):
     def action_pull_default(self) -> None:
         """Check out the selected repo's default branch and pull it.
 
-        No prompt: ``P`` and ``A`` are the only keys in the dashboard that write
-        to a repo, and this one runs on the row under the cursor.
+        A repo with another branch checked out needs a second ``P``: the first one
+        sets the question that :meth:`switch_question` returns. A repo already on
+        its default branch is pulled at once.
         """
         row = self.selected_row()
         if row is None:
+            return
+        asked = (row.state.path, row.state.branch)
+        confirmed = self.switch_question() is not None and self._switch_asked == asked
+        self._switch_asked = None
+        on_default = (
+            not row.state.detached
+            and row.state.branch is not None
+            and row.state.branch == row.remote.default_branch
+        )
+        if not (on_default or confirmed or row.state.path in self._pulling):
+            self._switch_asked = asked
+            self.render_rows()
             return
         if not self.queue_pull(row, move=True):
             self.notify(f"{row.state.name} is already being pulled")
@@ -1191,102 +1232,177 @@ class CboardApp(App[None]):
             self.notify(f"pulling {row.state.name}…")
         self.start_pulls()
 
-    def action_pull_behind(self) -> None:
-        """Bring the visible repos whose default branch is behind up to date.
+    def switch_question(self) -> str | None:
+        """Return what ``P`` asks before it switches branches, or None.
 
-        ``behind_default`` is one of the two markers ``b`` filters on, so a repo
-        behind only on its checked-out branch is left alone. So is a repo with no
-        finished remote read, rather than pulling every repo the dashboard lists.
-
-        ``move=False`` keeps the branch the user has checked out: ``behind_default``
-        is about the default branch, and one keypress covers every visible repo.
+        The question is dropped when the cursor is on another repo or when a poll
+        found another branch checked out, so a second ``P`` never confirms a
+        switch other than the one shown.
         """
-        behind = [row for row in self.visible_rows() if row.remote.behind_default]
-        if not behind:
+        if self._switch_asked is None:
+            return None
+        row = self.selected_row()
+        if row is None or self._switch_asked != (row.state.path, row.state.branch):
+            self._switch_asked = None
+            return None
+        state = row.state
+        where = "a detached HEAD" if state.detached else state.branch or "its branch"
+        target = row.remote.default_branch or "its default branch"
+        changes = ""
+        if state.dirty:
+            plural = "" if state.dirty == 1 else "s"
+            changes = f" It has {state.dirty} uncommitted change{plural}."
+        return (
+            f"Switch {state.label} from {where} to {target} and pull?{changes}"
+            " P again to go ahead, escape to cancel"
+        )
+
+    def cancel_switch(self) -> bool:
+        """Drop the question ``P`` asked, and return whether there was one."""
+        asked = self.switch_question() is not None
+        self._switch_asked = None
+        if asked:
+            self.render_rows()
+        return asked
+
+    def on_data_table_row_highlighted(self) -> None:
+        """Remove the question ``P`` asked when the cursor moves to another repo."""
+        if self._switch_asked is not None and self.switch_question() is None:
+            self.render_rows()
+
+    def action_pull_behind(self) -> None:
+        """Bring the visible repos that are behind their origin up to date.
+
+        :func:`cboard2.pull.plan_pulls` picks the repos and the branches. A repo with
+        no finished remote read is left alone, rather than pulling every repo the
+        dashboard lists. No branch is checked out, because one keypress covers every
+        visible repo.
+        """
+        jobs = plan_pulls(self.matching_rows())
+        if not jobs:
             self.notify("no visible repo is behind its origin")
             return
 
-        queued = [row for row in behind if self.queue_pull(row, move=False)]
+        queued = [job for job in jobs if self.queue_job(job, move=False)]
         if not queued:
             self.notify("every repo behind its origin is already being pulled")
             return
-
-        self.notify(f"pulling {len(queued)} repos…")
         self.start_pulls()
 
     def queue_pull(self, row: Row, *, move: bool) -> bool:
-        """Put ``row`` in the pull queue, or return False if it is in it already.
+        """Queue a pull of ``row``'s default branch, or return False if it is queued."""
+        job = PullJob(
+            path=row.state.path,
+            family=row.state.family,
+            default_branch=row.remote.default_branch,
+            update_default=True,
+        )
+        return self.queue_job(job, move=move)
+
+    def queue_job(self, job: PullJob, *, move: bool) -> bool:
+        """Put ``job`` in the pull queue, or return False if its repo is in it already.
 
         Two git processes in one repo both try to take ``index.lock``, so a path
         stays in ``self._pulling`` from here until :meth:`pulled` clears it.
 
-        ``move`` is stored with each queued repo rather than being read at
-        the worker, because ``P`` and ``A`` share the queue and ask for different
-        things from the same path.
+        ``move`` checks out the default branch. It is stored with each job rather
+        than being read at the worker, because ``P`` and ``A`` share the queue and
+        ask for different things from the same path.
+
+        The first job after the last pull finished replaces the result on screen.
         """
-        path = row.state.path
-        if path in self._pulling:
+        if job.path in self._pulling:
             return False
-        self._pulling.add(path)
-        self._pull_queue.append((path, row.remote.default_branch, move))
+        if not self._pulling:
+            self._pulls = {}
+        self.hold_order(self._screen_keys)
+        self._pulling.add(job.path)
+        self._pulls[job.path] = PullStatus("queued")
+        self._pull_queue.append((job, move))
         return True
 
     @work(thread=True, group="pull")
-    def pull(self, path: Path, default_branch: str | None, *, move: bool) -> None:
+    def pull(self, job: PullJob, *, move: bool) -> None:
         """Run the pull off the UI thread, then hand the outcome back.
 
         Not exclusive: pulling two repos one after the other should finish
         both, and a fetch already under way cannot be interrupted anyway.
 
         ``finally`` rather than ``except`` alone: :meth:`pulled` is what
-        removes ``path`` from ``self._pulling``, so a path that skipped it
+        removes the path from ``self._pulling``, so a path that skipped it
         would refuse every later pull for the rest of the session.
         """
+
+        def report(step: str) -> None:
+            self.call_from_thread(self.pull_step, job.path, step)
+
         outcome = Outcome(ok=False, message="pull did not run")
         try:
-            outcome = pull_default(
-                path,
-                default_branch=default_branch,
-                move=move,
-                on_step=lambda step: self.call_from_thread(self.pull_step, path, step),
-            )
+            if move:
+                outcome = pull_default(
+                    job.path,
+                    default_branch=job.default_branch,
+                    on_step=report,
+                )
+            else:
+                outcome = run_job(job, on_step=report)
         except Exception as exc:  # noqa: BLE001
             outcome = Outcome(ok=False, message=f"pull could not run: {exc}")
         finally:
-            self.call_from_thread(self.pulled, path, outcome)
+            self.call_from_thread(self.pulled, job.path, outcome)
 
     def start_pulls(self) -> None:
-        """Start queued pulls up to :data:`_PULL_LIMIT`.
+        """Start queued pulls up to :data:`_PULL_LIMIT`, and render their status.
 
-        The count needs no lock: every caller runs on the UI thread, either as
+        A job waits while another one of its family runs, because both write the same
+        refs. The count needs no lock: every caller runs on the UI thread, either as
         a key action or as the callback a finished worker marshals back.
         """
+        waiting: deque[tuple[PullJob, bool]] = deque()
         while self._pull_queue and len(self._pulls_running) < _PULL_LIMIT:
-            path, branch, move = self._pull_queue.popleft()
-            self._pulls_running.add(path)
-            self.pull(path, branch, move=move)
+            job, move = self._pull_queue.popleft()
+            if job.family in self._pulls_running.values():
+                waiting.append((job, move))
+                continue
+            self._pulls_running[job.path] = job.family
+            self._pulls[job.path] = PullStatus("running")
+            self.pull(job, move=move)
+        self._pull_queue.extendleft(reversed(waiting))
+        self.render_rows()
 
     def pull_step(self, path: Path, step: str) -> None:
-        """Name the git step ``path`` has reached, in the header subtitle."""
-        self._pull_steps[path] = step
+        """Show the git step ``path`` has reached, in its Remote cell."""
+        self._pulls[path] = PullStatus("running", step)
         self.render_rows()
 
     def pulled(self, path: Path, outcome: Outcome) -> None:
-        """Report what the pull did, and poll after a success to show the new state.
+        """Show what the pull did, and poll after a success to show the new state.
 
         Also starts the next queued pull.
         """
         self._pulling.discard(path)
-        self._pulls_running.discard(path)
-        if self._pull_steps.pop(path, None) is not None:
-            self.render_rows()
+        self._pulls_running.pop(path, None)
+        self._pulls[path] = PullStatus(
+            "done" if outcome.ok else "failed",
+            outcome.message,
+        )
         self.start_pulls()
-        label = f"{path.name}: {outcome.message}"
-        if not outcome.ok:
-            self.notify(label, severity="error", timeout=10.0)
+        if outcome.ok:
+            self.poll()
+
+    def action_dismiss_result(self) -> None:
+        """Drop the question ``P`` asked, or else the result of the last pull.
+
+        The rows are sorted again when the result is dismissed. A pull that is still
+        running stays on screen.
+        """
+        if self.cancel_switch() or self._pulling or not self._pulls:
             return
-        self.notify(f"{label} ({outcome.branch})")
-        self.poll()
+        self._pulls = {}
+        self._order = None
+        self._front = self.behind_families()
+        self._reorder = True
+        self.render_rows()
 
     def selected_row(self) -> Row | None:
         """Return the row under the cursor, or None when it is on no repo row."""
@@ -1300,8 +1416,14 @@ class CboardApp(App[None]):
         return next((row for row in self._rows if str(row.state.path) == key), None)
 
     def action_cycle_sort(self) -> None:
-        """Move to the next sort order."""
+        """Move to the next sort order.
+
+        While a pull or its result is shown, the new order is kept from here on.
+        """
         self._sort = _SORTS[(_SORTS.index(self._sort) + 1) % len(_SORTS)]
+        if self._order is not None:
+            self._order = None
+            self.hold_order(())
         self._reorder = True
         self.render_rows()
 
@@ -1336,7 +1458,7 @@ class CboardApp(App[None]):
         except NoMatches:
             return
         key = cursor_key(table)
-        if key is None or key.startswith(_FOLD_PREFIX):
+        if key is None or key.startswith(FOLD_PREFIX):
             return
 
         selected = Path(key)
@@ -1373,8 +1495,8 @@ class CboardApp(App[None]):
         key = event.row_key.value
         if key is None:
             return
-        if key.startswith(_FOLD_PREFIX):
-            self.toggle_fold(Path(key.removeprefix(_FOLD_PREFIX)))
+        if key.startswith(FOLD_PREFIX):
+            self.toggle_fold(Path(key.removeprefix(FOLD_PREFIX)))
             return
         for row in self._rows:
             if str(row.state.path) == key:

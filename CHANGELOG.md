@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`cboard pull` pulls every repo that is behind its origin, without opening the dashboard.** It reads the origins now, does what `A` does and prints one line per repo as it finishes. It exits 1 when a pull failed or no origin could be read (closes cboard2-546c).
+
+### Changed
+
+- **The table fits 100 columns and puts the repos that are behind first.** Active is now the first column and the commit subject the last, an empty cell means nothing to report, and review-requested pull requests have a column of their own. `A` shows each repo's progress in the Remote column. The result, with the reason for each failure, stays above the table until `escape`, instead of one notification per repo (closes cboard2-qwln).
+- **`A` also updates a checked-out branch that is behind its origin.** It is only ever fast-forwarded: uncommitted changes stay, and a repo with an operation in progress keeps its checkout (closes cboard2-62cl).
+- **A branch that has diverged from origin says `diverged` instead of `behind`.** `A` and `cboard pull` leave it alone, so it no longer fails on every run. A checked-out default branch without uncommitted changes is still rebased (closes cboard2-21jc).
+- **`P` asks before it switches branches.** With another branch checked out, the first `P` names both branches and any uncommitted changes, and a second `P` goes ahead (closes cboard2-1oy0).
+
 ### Fixed
 
 - **`D` shows an error when the `dormant` key in the config file cannot be edited.** The dashboard exited with an exception when the key was not a list, or the list was not closed (closes cboard2-2ivk).

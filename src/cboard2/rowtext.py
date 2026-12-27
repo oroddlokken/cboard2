@@ -88,11 +88,13 @@ def remote_text(row: Row) -> str:
     if remote.branch_merged_pr is not None:
         return f"PR #{remote.branch_merged_pr.number} merged"
     if remote.behind_branch:
-        return f"behind {ORIGIN}/{remote.branch_remote}"
+        how = "diverged from" if row.branch_diverged else "behind"
+        return f"{how} {ORIGIN}/{remote.branch_remote}"
     if not remote.default_answered:
         return "?"
     if remote.behind_default:
-        return f"behind {remote.default_branch}"
+        name = remote.default_branch
+        return f"{name} diverged" if row.default_diverged else f"behind {name}"
     return "—"
 
 

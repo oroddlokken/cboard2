@@ -1,6 +1,8 @@
-"""Non-interactive subcommands: a table, JSON, and an exit code.
+"""Non-interactive subcommands: a table, JSON, an exit code, and a pull of every repo.
 
-For tmux statuslines, watch-loops and shell guards. ``prune``, ``add`` and
+``ls``, ``json`` and ``busy`` only read, for tmux statuslines, watch-loops and shell
+guards. ``pull`` is the only one that writes to a repo: it does what the dashboard's
+``A`` key does. ``prune``, ``add`` and
 ``forget`` from changeboard have no counterpart here: there is no store to
 prune, the walk replaces registration, and the ``dormant`` config key replaces
 unregistration.
@@ -10,13 +12,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
+import threading
 import time
-from typing import TYPE_CHECKING
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from typing import TYPE_CHECKING, Protocol
 
 from cboard2.board import Board
 from cboard2.config import ConfigError, load_config
 from cboard2.duration import parse_duration
+from cboard2.pull import Outcome, plan_pulls, run_job
 from cboard2.remote import PR_SEARCH_LIMIT, worst_checks
 from cboard2.rowtext import (
     ahead_behind_text,
@@ -29,10 +35,12 @@ from cboard2.rowtext import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+    from concurrent.futures import Future
     from pathlib import Path
 
     from cboard2.board import Row
+    from cboard2.pull import PullJob
     from cboard2.remote import MergedPR, PullRequest, RemoteState
 
 _BUSY_DEFAULT = 30.0
@@ -44,6 +52,15 @@ _TRUNCATED_NOTE = (
 )
 """Printed under the table when a search dropped results."""
 
+_PULL_LIMIT = 4
+"""Repos pulled at once."""
+
+_UNREAD_NAMES = 5
+"""Repos named when their origins could not be read; the rest are counted."""
+
+_INTERRUPTED = 130
+"""Exit code after Ctrl-C, as a shell reports it: 128 plus SIGINT's number."""
+
 _HEADERS = ("REPO", "BRANCH", "HEAD", "STATE", "AHEAD/BEHIND", "ACTIVE")
 _REMOTE_HEADERS = ("REMOTE", "PR")
 """Columns ``--remote`` adds, between AHEAD/BEHIND and ACTIVE."""
@@ -54,7 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Opens the dashboard when there is none. ``argv`` defaults to the process
     arguments. Returns the exit code: 2 for an unusable config, 1 when ``busy``
-    finds no busy repo, and 0 otherwise.
+    finds no busy repo, the codes of :func:`cmd_pull` for ``pull``, and 0 otherwise.
     """
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -70,6 +87,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return launch()
 
     board = Board(config)
+    if args.command == "pull":
+        return cmd_pull(board)
     since: float | None = args.since
     remote = args.remote or args.refresh
     if remote:
@@ -146,6 +165,16 @@ def build_parser() -> argparse.ArgumentParser:
                 type=row_limit,
                 help="print at most N rows; without it every row is printed",
             )
+    sub.add_parser(
+        "pull",
+        help="pull every repo that is behind its origin",
+        description=(
+            "Read the origins now and pull every repo that is behind, as the "
+            "dashboard's A key does. No branch is checked out. Exits 0 when no pull "
+            "failed, 1 when a pull failed or no origin could be read, and 2 when the "
+            "config cannot be used or sets remote to false."
+        ),
+    )
     return parser
 
 
@@ -232,6 +261,169 @@ def cmd_busy(
     if remote and any(waiting(row) for row in rows):
         return 0
     return 1
+
+
+class JobRunner(Protocol):
+    """Runs one pull job, as :func:`cboard2.pull.run_job` does."""
+
+    def __call__(self, job: PullJob, /) -> Outcome:
+        """Update the branches ``job`` names and return the outcome."""
+        ...
+
+
+def cmd_pull(board: Board, *, run: JobRunner = run_job) -> int:
+    """Read the origins, pull every repo that is behind and print each result.
+
+    Results are printed as they finish: a success to stdout, a failure to stderr.
+    Returns 0 when no pull failed, 1 when one failed or when no origin could be read,
+    2 when the config sets ``remote`` to false, and 130 after Ctrl-C.
+
+    Nothing is read again afterwards. The cache stores the origins' tips and not the
+    behind markers, so the next ``ls`` compares them with the branches pulled here.
+    """
+    if not board.config.remote:
+        sys.stderr.write("cboard: pull reads the origins, and remote is false\n")
+        return 2
+    if sys.stderr.isatty():
+        sys.stderr.write("Reading the origins…\n")
+    try:
+        board.read_remote(force=True)
+        rows = board.refresh()
+    except KeyboardInterrupt:
+        sys.stderr.write("cboard: interrupted, nothing was pulled\n")
+        return _INTERRUPTED
+
+    jobs = plan_pulls(rows)
+    labels = {row.state.path: row.state.label for row in rows}
+    width = max((len(labels[job.path]) for job in jobs), default=0)
+    failed = 0
+
+    def report(job: PullJob, outcome: Outcome) -> None:
+        nonlocal failed
+        label = labels[job.path].ljust(width)
+        if outcome.ok:
+            _say(f"{label}  {outcome.message}")
+            return
+        failed += 1
+        sys.stderr.write(f"{label}  failed: {outcome.message}\n")
+        sys.stderr.flush()
+
+    finished = _run_jobs(jobs, run, report)
+    unread = _unread(rows)
+    diverged = _diverged(rows)
+    if finished:
+        pulled = f"{finished - failed} pulled"
+        _say(f"{pulled}, {failed} failed" if failed else pulled)
+    elif unread:
+        _say("Nothing to pull from the origins that were read")
+    elif not jobs:
+        _say("Nothing to pull" if diverged else "Nothing is behind its origin")
+    if diverged:
+        _say(f"{len(diverged)} diverged, not pulled: {', '.join(diverged)}")
+    if unread:
+        sys.stderr.write(f"{_unread_note(unread)}\n")
+    if finished < len(jobs):
+        sys.stderr.write(f"cboard: interrupted, {len(jobs) - finished} not started\n")
+        return _INTERRUPTED
+    none_read = bool(unread) and not any(row.remote.default_answered for row in rows)
+    return 1 if failed or none_read else 0
+
+
+def _say(line: str) -> None:
+    """Print ``line`` to stdout now, so a pipe gets each result as it finishes."""
+    sys.stdout.write(f"{line}\n")
+    sys.stdout.flush()
+
+
+def _diverged(rows: Sequence[Row]) -> list[str]:
+    """Return the label of each repo with a branch that was left out as diverged."""
+    names: dict[Path, str] = {}
+    for row in rows:
+        if row.branch_diverged:
+            names[row.state.path] = row.state.label
+        elif row.default_diverged:
+            names.setdefault(row.state.family, row.state.name)
+    return list(names.values())
+
+
+def _unread(rows: Sequence[Row]) -> list[str]:
+    """Return the name of each repo whose origin did not answer the remote read.
+
+    A repo with no origin is left out, and a repo and its worktrees, which share an
+    origin, are named once.
+    """
+    names: dict[Path, str] = {}
+    for row in rows:
+        if row.remote.origin is not None and not row.remote.default_answered:
+            names.setdefault(row.state.family, row.state.name)
+    return list(names.values())
+
+
+def _unread_note(names: Sequence[str]) -> str:
+    """Name the repos whose origins could not be read, counting those past the limit."""
+    count = f"{len(names)} origin{'' if len(names) == 1 else 's'} could not be read"
+    more = len(names) - _UNREAD_NAMES
+    listed = ", ".join(names[:_UNREAD_NAMES])
+    return f"{count}: {listed}" + (f" and {more} more" if more > 0 else "")
+
+
+def _run_jobs(
+    jobs: Sequence[PullJob],
+    run: JobRunner,
+    report: Callable[[PullJob, Outcome], None],
+) -> int:
+    """Run the jobs, calling ``report`` as each finishes, and return how many ran.
+
+    At most :data:`_PULL_LIMIT` run at once and never two of one family. A job is
+    given to the pool only when it can start, so one waiting for its family leaves
+    the worker to another repo.
+
+    Ctrl-C starts no further job and waits for the running ones. Its handler sets a
+    flag instead of raising, so no started job is lost track of.
+    """
+    queue = list(jobs)
+    running: dict[Future[Outcome], PullJob] = {}
+    finished = 0
+    stopped = threading.Event()
+    previous = signal.signal(signal.SIGINT, lambda _signum, _frame: stopped.set())
+    try:
+        with ThreadPoolExecutor(max_workers=_PULL_LIMIT) as pool:
+            while running or (queue and not stopped.is_set()):
+                if not stopped.is_set():
+                    _start_jobs(queue, running, pool, run)
+                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                for future in done:
+                    report(running.pop(future), future.result())
+                    finished += 1
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    return finished
+
+
+def _start_jobs(
+    queue: list[PullJob],
+    running: dict[Future[Outcome], PullJob],
+    pool: ThreadPoolExecutor,
+    run: JobRunner,
+) -> None:
+    """Move jobs from ``queue`` to ``running`` while a worker and a family are free."""
+    busy = {job.family for job in running.values()}
+    for job in list(queue):
+        if len(running) >= _PULL_LIMIT:
+            return
+        if job.family in busy:
+            continue
+        busy.add(job.family)
+        queue.remove(job)
+        running[pool.submit(_attempt, run, job)] = job
+
+
+def _attempt(run: JobRunner, job: PullJob) -> Outcome:
+    """Run one job, returning an exception as a failed outcome."""
+    try:
+        return run(job)
+    except Exception as exc:  # noqa: BLE001
+        return Outcome(ok=False, message=f"pull could not run: {exc}")
 
 
 def waiting(row: Row) -> bool:

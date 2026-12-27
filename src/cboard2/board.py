@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from cboard2.activity import ActivityReader
 from cboard2.discovery import discover, load_repos, repo_cache_path, save_repos
 from cboard2.gitstate import Poller
-from cboard2.remote import UNKNOWN, RemoteReader
+from cboard2.remote import ORIGIN, UNKNOWN, RemoteReader
 from cboard2.remotecache import cache_path
 from cboard2.remotecache import load as load_cache
 from cboard2.remotecache import save as save_cache
@@ -79,6 +79,36 @@ class Row:
         ]
         newest = max(recorded) if recorded else float(self.state.head_time or 0)
         object.__setattr__(self, "active_at", newest)
+
+    @property
+    def branch_diverged(self) -> bool:
+        """Whether the checked-out branch is behind and has commits of its own.
+
+        No fast-forward can update such a branch. While the origin's tip is not in
+        the local repo, commits ahead of the upstream are what says so.
+        """
+        remote, state = self.remote, self.state
+        if not remote.behind_branch:
+            return False
+        tracked = state.upstream == f"{ORIGIN}/{remote.branch_remote}"
+        return remote.diverged_branch or (tracked and state.ahead > 0)
+
+    @property
+    def default_diverged(self) -> bool:
+        """Whether the default branch is behind and a pull here cannot update it.
+
+        A pull rebases a checked-out default branch when the working tree has no
+        changes, so commits of its own do not stop it there.
+        """
+        remote, state = self.remote, self.state
+        if not remote.behind_default:
+            return False
+        if state.branch is None or state.branch != remote.default_branch:
+            return remote.diverged_default
+        if not (state.staged or state.unstaged or state.unmerged):
+            return False
+        tracked = state.upstream == f"{ORIGIN}/{remote.default_branch}"
+        return remote.diverged_default or (tracked and state.ahead > 0)
 
 
 class Board:

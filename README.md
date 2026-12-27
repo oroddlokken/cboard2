@@ -1,8 +1,8 @@
 # cboard2
 
 A terminal dashboard over every git repo on your disk. It walks `~/git`, polls
-each repo's state from git every two seconds, and puts the most recently active repo
-at the top.
+each repo's state from git every two seconds, and puts the repos that are behind their
+origin at the top, then the most recently active.
 
 ![The cboard2 dashboard](assets/cboard2.png)
 
@@ -34,16 +34,19 @@ Each row is one repo:
 
 | Column | Content |
 |--------|---------|
-| Repo, Branch | Name and current branch. The name is given a color per origin host and owner, so repos under one owner match |
-| HEAD | Subject of the last commit |
-| Last commit | Age of that commit |
+| Active | When the repo was last active: the newer of its last HEAD movement and its last working-tree edit |
+| Repo, Branch | Name and current branch. The bar beside the name is given a color per origin host and owner, so repos under one owner match |
 | State | `S2 M1 ?3` is two staged files, one unstaged, three untracked. `U2` is two unmerged paths, `rebase` a rebase in progress, `stash 2` two stash entries. Red means a merge, rebase, cherry-pick, revert or bisect is in progress, or a path is unmerged |
 | `↑↓` | Commits ahead of and behind the upstream |
-| Remote, PR | Which branch is behind its branch on origin, and the open pull requests. `behind origin/fix` is the checked-out branch, `behind main` the default one. `PR #12 merged` is a checked-out branch whose pull request is merged, and it is shown instead of either behind marker. `2 ✗  3 to review` is two of your pull requests with one failing its checks, and three review-requested pull requests. Pull requests come from GitHub; the branches come from any origin |
-| Active | When the repo was last active: the newer of its last HEAD movement and its last working-tree edit |
+| Remote | Which branch is behind its branch on origin: `behind origin` is the checked-out branch, `behind main` the default one. `diverged` is a branch with new commits both here and on origin: `A` leaves it for you to rebase or merge. `PR #12 merged` is a checked-out branch whose pull request is merged, and it is shown instead of either behind marker. During a pull, the step it has reached and then its result |
+| PR, Review | `2 ✗` is two of your open pull requests with one failing its checks. Review is the number of review-requested pull requests. Pull requests come from GitHub; the branches come from any origin |
+| Last commit | Age of the last commit, where it differs from Active, and its subject |
+
+An empty cell means there is nothing to report, and `?` that the origin has not been
+read. Repos that `A` would pull are first, on a tinted background.
 
 Active counts working-tree edits, not just commits, so an hour of uncommitted
-work still sorts you to the top.
+work still sorts you to the top of the repos that are not behind.
 
 | Key | Does |
 |-----|------|
@@ -54,10 +57,15 @@ work still sorts you to the top.
 | `s` | Sort by recent, name, or dirty |
 | `t` | Window: all, 1h, 1d, 7d, 30d |
 | `D` | Toggle the selected repo dormant, and write that to the config file |
-| `P` | Check out the default branch and pull it |
-| `A` | Bring every visible repo whose default branch is behind (`behind main`) up to date, four at a time. A repo with another branch checked out keeps it checked out: only its default branch is fast-forwarded. A repo that is only `behind origin/fix` is skipped |
+| `P` | Check out the default branch and pull it. With another branch checked out, it asks first, and a second `P` goes ahead |
+| `A` | Pull every visible repo that is behind, four at a time: its default branch, and its checked-out branch by fast-forward only. Every repo keeps the branch it has checked out. A checked-out branch is left alone while a merge, rebase or similar is in progress |
+| `escape` | Cancel the question `P` asked, or dismiss the result of a pull |
 | `r` `R` | Search the roots again, poll now and sort the rows again; `R` also ignores the dormant interval and runs a remote read when `remote` is on. The 2-second poll updates the cells but keeps the row order until a repo is added to or removed from the visible rows |
 | `q` | Quit |
+
+The line above the table says how many repos are behind, then how many pulls have
+finished, then the result with the reason for each failure. The result stays, and the
+rows keep their order, until `escape`.
 
 `P` and `A` are the only keys that write to a repo. Everything else reads.
 
@@ -70,6 +78,7 @@ cboard json --since 2h     # the same rows as JSON
 cboard json --limit 10     # at most 10 rows, the most recently active family first
 cboard busy --since 5m     # exit 0 if any repo was active in the last 5 minutes
 cboard busy --remote       # exit 0 if anything is behind or has a pull request too
+cboard pull                # pull every repo that is behind, as A does
 ```
 
 `busy` is meant for a tmux statusline or a shell guard. `--since` takes `30s`,
@@ -77,6 +86,9 @@ cboard busy --remote       # exit 0 if anything is behind or has a pull request 
 has a review-requested pull request as busy, alongside local activity, and reads
 the cache rather than the network. `--refresh` queries GitHub and the origins now
 instead, and implies `--remote`.
+
+`pull` reads the origins now and prints one line per repo as it finishes. It exits 1
+when a pull failed or no origin could be read, and 2 when `remote` is `false`.
 
 ## Config
 
@@ -97,7 +109,7 @@ dormant = ["~/git/old-thing"]
 | `dormant_interval` | `4h` | How often a dormant repo is polled |
 | `remote` | `true` | Whether to query GitHub and the origins at all |
 | `remote_interval` | `5m` | How often to ask |
-| `origin_colors` | `true` | Whether a repo's name is colored by its origin's host and owner |
+| `origin_colors` | `true` | Whether the bar beside a repo's name is colored by its origin's host and owner |
 | `worktrees` | `true` | Whether a repo's linked worktrees get rows of their own |
 | `worktree_limit` | `5` | Worktree rows rendered per repo before the rest are collapsed into one fold row |
 
@@ -137,12 +149,12 @@ gets `git ls-remote --symref origin HEAD` instead, with the
 same branches named as extra refs, so a self-hosted or GitLab remote still
 reports both; those repos show no pull requests and no merged marker. The remote
 reads never fetch: rewriting `refs/remotes/origin/*` under you would change what
-your next `git log` shows. `P` and `A` do fetch.
+your next `git log` shows. `P`, `A` and `cboard pull` do fetch.
 
 A checkout is compared against the branch its upstream names, or against the
 same name on `origin` when it tracks nothing. A branch that tracks another remote
 is not compared, and the `↑↓` column keeps its own meaning: it is read from your
-remote-tracking refs, which are updated only when you or `P` and `A` fetch.
+remote-tracking refs, which are updated only when you, `P`, `A` or `cboard pull` fetch.
 
 ## Development
 

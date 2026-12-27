@@ -343,6 +343,16 @@ class RemoteState:
     Derived from the local refs on the same clock as ``behind_default``.
     """
 
+    diverged_default: bool = False
+    """Whether the local default branch is behind and has commits of its own.
+
+    False as well while the origin's tip is not in the local repo, where git cannot
+    compare the two. Any fetch brings the tip in.
+    """
+
+    diverged_branch: bool = False
+    """The same for the checked-out branch and ``branch_remote``."""
+
     branch_merged_pr: MergedPR | None = None
     """The merged pull request that came off ``branch_remote``, if there is one.
 
@@ -518,6 +528,22 @@ def _mtime(path: Path | str) -> float:
         return os.stat(path).st_mtime  # noqa: PTH116 — str and Path, no Path build
     except OSError:
         return -1.0
+
+
+def _last_fetch(family: Path) -> float:
+    """Return when git last fetched into ``family``, or -1 when it never has.
+
+    Each worktree has a ``FETCH_HEAD`` of its own, and a fetch in any of them brings
+    the objects into the store they share.
+    """
+    newest = _mtime(family / "FETCH_HEAD")
+    try:
+        with os.scandir(family / "worktrees") as entries:
+            for entry in entries:
+                newest = max(newest, _mtime(os.path.join(entry.path, "FETCH_HEAD")))  # noqa: PTH118
+    except OSError:
+        return newest
+    return newest
 
 
 def _newest_ref(root: Path) -> tuple[float, int] | None:
@@ -1050,20 +1076,33 @@ def _named(url: str) -> _Patch:
     return patch
 
 
-def _markers(*, behind_default: bool, behind_branch: bool) -> _Patch:
-    """Return a patch that sets both recomputed behind markers."""
+def _markers(
+    *,
+    behind_default: bool,
+    behind_branch: bool,
+    diverged_default: bool,
+    diverged_branch: bool,
+) -> _Patch:
+    """Return a patch that sets the recomputed behind and diverged markers."""
 
     def patch(state: RemoteState) -> RemoteState:
         return replace(
             state,
             behind_default=behind_default,
             behind_branch=behind_branch,
+            diverged_default=diverged_default,
+            diverged_branch=diverged_branch,
         )
 
     return patch
 
 
-def _moved(*, behind_default: bool, branch: str | None) -> _Patch:
+def _moved(
+    *,
+    behind_default: bool,
+    diverged_default: bool,
+    branch: str | None,
+) -> _Patch:
     """Return a patch for a checkout that moved since the read that answered for it.
 
     Every branch field goes with it: they were about the branch that was here
@@ -1074,18 +1113,20 @@ def _moved(*, behind_default: bool, branch: str | None) -> _Patch:
         return replace(
             state,
             behind_default=behind_default,
+            diverged_default=diverged_default,
             branch=branch,
             branch_remote=None,
             branch_sha=None,
             branch_answered=False,
             behind_branch=False,
+            diverged_branch=False,
             branch_merged_pr=None,
         )
 
     return patch
 
 
-def _trim(memo: dict[tuple[Path, str, str], bool]) -> None:
+def _trim[Answer](memo: dict[tuple[Path, str, str], Answer]) -> None:
     """Drop the oldest entries once ``memo`` is over :data:`ANCESTRY_LIMIT`.
 
     A dropped repo that is still polled re-runs one merge-base and is added again.
@@ -1133,6 +1174,8 @@ class RemoteReader:
         self._states: dict[Path, RemoteState] = {}
         self._read_at: float | None = None
         self._ancestry: dict[tuple[Path, str, str], bool] = {}
+        self._divergence: dict[tuple[Path, str, str], bool] = {}
+        self._missing_tips: dict[tuple[Path, str, str], float] = {}
         self._origin_urls: dict[Path, str | None] = {}
         self._ref_marks: dict[Path, tuple[float, int, float, float, float]] = {}
         self._ref_reads: dict[Path, tuple[str, dict[str, str]]] = {}
@@ -1421,7 +1464,7 @@ class RemoteReader:
         heads: dict[str, str],
         checkout: str | None,
     ) -> _Patch | None:
-        """Return the patch recomputing ``state``'s behind markers, or None.
+        """Return the patch recomputing the behind and diverged markers, or None.
 
         A checkout that has moved since the read drops the branch answer
         entirely, through the patch :func:`_moved` returns.
@@ -1432,15 +1475,38 @@ class RemoteReader:
             state.default_branch,
             state.default_sha,
         )
+        diverged_default = behind_default and self._diverged(
+            repo,
+            heads,
+            state.default_branch,
+            state.default_sha,
+        )
         if checkout != state.branch:
-            return _moved(behind_default=behind_default, branch=checkout)
+            return _moved(
+                behind_default=behind_default,
+                diverged_default=diverged_default,
+                branch=checkout,
+            )
         behind_branch = self._behind(repo, heads, state.branch, state.branch_sha)
-        if (behind_default, behind_branch) == (
+        diverged_branch = behind_branch and self._diverged(
+            repo,
+            heads,
+            state.branch,
+            state.branch_sha,
+        )
+        if (behind_default, behind_branch, diverged_default, diverged_branch) == (
             state.behind_default,
             state.behind_branch,
+            state.diverged_default,
+            state.diverged_branch,
         ):
             return None
-        return _markers(behind_default=behind_default, behind_branch=behind_branch)
+        return _markers(
+            behind_default=behind_default,
+            behind_branch=behind_branch,
+            diverged_default=diverged_default,
+            diverged_branch=diverged_branch,
+        )
 
     def _state(
         self,
@@ -1540,6 +1606,43 @@ class RemoteReader:
             memo.setdefault(key, contained)
             _trim(memo)
         return not contained
+
+    def _diverged(
+        self,
+        repo: Repo,
+        heads: dict[str, str],
+        branch: str | None,
+        sha: str | None,
+    ) -> bool:
+        """Return True when a ``branch`` known to be behind has commits of its own.
+
+        ``rev-list`` fails while the origin tip ``sha`` is not in the local repo. That
+        answer is kept only until the next fetch, which writes ``FETCH_HEAD`` and can
+        bring the tip in without moving either sha.
+        """
+        local = None if branch is None else heads.get(branch)
+        if local is None or sha is None:
+            return False
+        key = (repo.family, local, sha)
+        known = self._divergence.get(key)
+        if known is not None:
+            return known
+        fetched = _last_fetch(repo.family)
+        if self._missing_tips.get(key) == fetched:
+            return False
+        counted = self._runner(
+            repo.path,
+            ("rev-list", "--count", "--max-count=1", f"{sha}..{local}"),
+        )
+        if counted is None:
+            self._missing_tips[key] = fetched
+            _trim(self._missing_tips)
+            return False
+        self._missing_tips.pop(key, None)
+        diverged = counted.strip() not in {"", "0"}
+        self._divergence.setdefault(key, diverged)
+        _trim(self._divergence)
+        return diverged
 
     def _origins(self, repos: Sequence[Repo]) -> dict[Path, str]:
         """Read each family's origin URL, and return it per path.

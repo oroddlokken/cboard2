@@ -4,29 +4,37 @@
 
 Nothing here reads git or GitHub: the rows are built in this file, so a
 screenshot shows the same repos on any machine and no private repo name appears
-in an image. The module attributes in :mod:`cboard2.tui` that would still check the
-filesystem or run git are replaced in :func:`main` for the run.
+in an image. The module attributes that would still check the
+filesystem or run git are replaced in :func:`demo_app` for the run.
 
 Every key works — the filters, the sort and window cycles, the detail modal on
-enter and the activity feed on ``a``. ``D`` writes to a throwaway config file
-and ``P`` reports a pull that never ran.
+enter and the activity feed on ``a``. ``D`` writes to a throwaway config file.
+
+The table opens with some repos marked behind, and an invented remote read finds the
+rest after :data:`READ_SECONDS`. ``A`` and ``P`` show pulls that take a few seconds
+and never ran, and the one of :data:`_FAILS` fails.
 """
 
 from __future__ import annotations
 
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zlib import crc32
 
-from cboard2 import tui
+from cboard2 import tablecells, tui
 from cboard2.activity import Branch, Entry
-from cboard2.board import DEFAULT_FEED_LIMIT, Board, Row
+from cboard2.board import DEFAULT_FEED_LIMIT, Board, Row, group_families
 from cboard2.config import Config
 from cboard2.gitstate import RepoState
-from cboard2.pull import Outcome
+from cboard2.pull import Outcome, PullJob
 from cboard2.remote import UNKNOWN, PullRequest, RemoteState
 from cboard2.tui import CboardApp
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 MINUTE = 60.0
 HOUR = 3600.0
@@ -36,6 +44,18 @@ DEMO_ROOT = Path.home() / "git"
 """The directory the invented repo paths are under. No path under it is opened."""
 
 _OWNER = "acme"
+
+READ_SECONDS = 4.0
+"""How long the invented remote read takes."""
+
+STEP_SECONDS = 1.0
+"""How long each step of an invented pull takes, before a little extra per repo."""
+
+_FOUND_LATE = frozenset({"telemetry-agent", "webhook-relay", "session-store"})
+"""Repos that only the remote read marks as behind."""
+
+_FAILS = "billing-ui"
+"""The repo whose pull fails."""
 
 _FILENAMES = (
     "handlers.py",
@@ -79,6 +99,7 @@ def _answered(
     *,
     behind: bool = False,
     behind_branch: str | None = None,
+    diverged: bool = False,
     prs: tuple[PullRequest, ...] = (),
     review_prs: tuple[PullRequest, ...] = (),
 ) -> RemoteState:
@@ -103,6 +124,7 @@ def _answered(
         branch_sha=None if behind_branch is None else _sha(behind_branch),
         branch_answered=behind_branch is not None,
         behind_branch=behind_branch is not None,
+        diverged_branch=diverged,
     )
 
 
@@ -561,7 +583,11 @@ def _rest(now: float) -> list[Row]:
             subject="Round the tax line the way the ledger does",
             unstaged=1,
             ahead=1,
-            remote=_answered("invoice-service", behind_branch="fix/rounding"),
+            remote=_answered(
+                "invoice-service",
+                behind_branch="fix/rounding",
+                diverged=True,
+            ),
         ),
         _row(
             "design-tokens",
@@ -902,9 +928,23 @@ def _rest(now: float) -> list[Row]:
 
 
 def demo_rows(now: float) -> list[Row]:
-    """Return every invented repo, newest activity first."""
-    rows = _featured(now) + _rest(now)
-    return sorted(rows, key=lambda row: -row.active_at)
+    """Return every invented repo, newest activity first, each with its worktrees.
+
+    A repo with uncommitted changes gets an older commit, since its activity is the
+    edits.
+    """
+    rows = [
+        _committed_earlier(row, (1 + index % 5) * 2.5 * HOUR)
+        if row.state.dirty
+        else row
+        for index, row in enumerate(_featured(now) + _rest(now))
+    ]
+    return group_families(sorted(rows, key=lambda row: -row.active_at))
+
+
+def _committed_earlier(row: Row, seconds: float) -> Row:
+    committed = int((row.state.head_time or 0) - seconds)
+    return replace(row, state=replace(row.state, head_time=committed))
 
 
 _VERBS = (
@@ -946,14 +986,24 @@ _BRANCHES = (
 )
 
 
+def _current(row: Row) -> Row:
+    """Return ``row`` with neither of its branches behind the origin."""
+    remote = replace(row.remote, behind_default=False, behind_branch=False)
+    return replace(row, remote=remote)
+
+
 class DemoBoard(Board):
-    """A board that returns the invented rows instead of reading repos on disk."""
+    """A board that returns the invented rows instead of reading repos on disk.
+
+    ``read_at`` is when the origins were last read, before this run.
+    """
 
     def __init__(self, rows: list[Row], entries: list[Entry], *, read_at: float):
         super().__init__(_demo_config())
         self._rows = rows
         self._entries = entries
         self._read_at = read_at
+        self._unread = set(_FOUND_LATE)
 
     def refresh(
         self,
@@ -963,11 +1013,27 @@ class DemoBoard(Board):
         now: float | None = None,
     ) -> list[Row]:
         """Return the invented rows, whatever the caller asked to re-read."""
-        return list(self._rows)
+        rows = [
+            _current(row) if row.state.path.name in self._unread else row
+            for row in self._rows
+        ]
+        return group_families(sorted(rows, key=lambda row: -row.active_at))
 
     def read_remote(self, *, force: bool = False, now: float | None = None) -> bool:
-        """Report that the remote state has not changed, so no poll follows."""
-        return False
+        """Wait as a read would, then mark the repos it found behind."""
+        time.sleep(READ_SECONDS)
+        self._unread.clear()
+        self._read_at = time.time()
+        return True
+
+    def updated(self, path: Path) -> None:
+        """Mark the repo at ``path`` as pulled a moment ago."""
+        self._rows = [
+            replace(_current(row), moved_at=time.time())
+            if row.state.path == path
+            else row
+            for row in self._rows
+        ]
 
     @property
     def remote_read_at(self) -> float | None:
@@ -991,7 +1057,7 @@ def _demo_config() -> Config:
         max_depth=1,
         dormant=(),
         dormant_interval=4 * HOUR,
-        remote=False,
+        remote=True,
         remote_interval=300.0,
         origin_colors=True,
         worktrees=True,
@@ -1020,22 +1086,55 @@ def _demo_branches(root: Path, *_args: object, **_kwargs: object) -> list[Branch
     ]
 
 
-def _demo_pull(root: Path, **_kwargs: object) -> Outcome:
-    """Report a pull that never ran, so ``P`` is safe on an invented repo."""
-    return Outcome(ok=True, message="already up to date", branch="main")
+def _demo_pull(
+    board: DemoBoard,
+    root: Path,
+    branch: str,
+    on_step: Callable[[str], None],
+) -> Outcome:
+    """Report a pull that never ran, so ``A`` and ``P`` are safe on invented repos."""
+    commits = len(root.name) % 4 + 1
+    for step in (f"fetching {branch}", f"pulling {branch}"):
+        on_step(step)
+        time.sleep(STEP_SECONDS + commits * 0.2)
+        if root.name == _FAILS:
+            message = f"{branch} and origin/{branch} have diverged"
+            return Outcome(ok=False, message=message, branch=branch)
+    board.updated(root)
+    plural = "" if commits == 1 else "s"
+    message = f"pulled {commits} commit{plural}"
+    return Outcome(ok=True, message=message, branch=branch)
+
+
+def demo_app() -> CboardApp:
+    """Patch the attributes that read the disk or run git, and return the dashboard."""
+    now = time.time()
+    rows = demo_rows(now)
+    board = DemoBoard(rows, demo_entries(now, rows), read_at=now - 400)
+
+    def run_job(job: PullJob, *, on_step: Callable[[str], None]) -> Outcome:
+        branch = job.default_branch if job.update_default else job.checkout
+        return _demo_pull(board, job.path, branch or "main", on_step)
+
+    def pull_default(
+        root: Path,
+        *,
+        default_branch: str | None,
+        on_step: Callable[[str], None],
+    ) -> Outcome:
+        return _demo_pull(board, root, default_branch or "main", on_step)
+
+    tablecells.Path = _Present
+    tui.branches = _demo_branches
+    tui.run_job = run_job
+    tui.pull_default = pull_default
+    scratch = Path(tempfile.mkdtemp(prefix="cboard2-demo-")) / "config.toml"
+    return CboardApp(board, config_file=scratch)
 
 
 def main() -> None:
-    """Patch the attributes that read the disk or run git, then run the dashboard."""
-    tui.Path = _Present
-    tui.branches = _demo_branches
-    tui.pull_default = _demo_pull
-
-    now = time.time()
-    rows = demo_rows(now)
-    board = DemoBoard(rows, demo_entries(now, rows), read_at=now - 45)
-    scratch = Path(tempfile.mkdtemp(prefix="cboard2-demo-")) / "config.toml"
-    CboardApp(board, config_file=scratch).run()
+    """Run the dashboard on the invented repos."""
+    demo_app().run()
 
 
 if __name__ == "__main__":

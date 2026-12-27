@@ -1,9 +1,16 @@
-"""Tests for the ls / json / busy subcommands."""
+"""Tests for the ls / json / busy / pull subcommands."""
 
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
+import sys
+import threading
 import time
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,12 +25,14 @@ from cboard2.cli import (
     cmd_busy,
     cmd_json,
     cmd_ls,
+    cmd_pull,
     format_table,
     relative,
     state_text,
 )
 from cboard2.config import Config
 from cboard2.gitstate import RepoState
+from cboard2.pull import Outcome, PullJob
 from cboard2.remote import PR_SEARCH_LIMIT, PullRequest, RemoteReader, RemoteState
 from cboard2.remotecache import load as load_cache
 from cboard2.remotecache import save as save_cache
@@ -814,3 +823,251 @@ def test_ls_notes_a_pr_search_that_hit_the_limit() -> None:
 
 def test_ls_leaves_the_note_out_when_nothing_was_truncated() -> None:
     assert _TRUNCATED_NOTE not in format_table([_dirty_row()], NOW)
+
+
+class _PullBoard(Board):
+    """A board with fixed rows, which records whether the origins were read."""
+
+    def __init__(self, rows: list[Row], *, remote: bool = True) -> None:
+        super().__init__(_board(Path("/nowhere"), remote=remote).config)
+        self.rows = rows
+        self.forced: list[bool] = []
+
+    def read_remote(self, *, force: bool = False, now: float | None = None) -> bool:
+        del now
+        self.forced.append(force)
+        return True
+
+    def refresh(
+        self,
+        *,
+        force: bool = False,
+        rescan: bool = False,
+        now: float | None = None,
+    ) -> list[Row]:
+        del force, rescan, now
+        assert self.forced, "the origins are read before the rows are taken"
+        return self.rows
+
+
+def _pull_row(
+    name: str,
+    *,
+    behind: bool = True,
+    answered: bool = True,
+    origin: str | None = "git@example.invalid:o/r.git",
+    main_git_dir: Path | None = None,
+    checkout: str | None = None,
+) -> Row:
+    """Build a row behind on its default branch, or on ``checkout`` when it is set."""
+    state = RepoState(
+        path=Path("/nowhere") / name,
+        name=name,
+        dormant=False,
+        readable=True,
+        polled_at=NOW,
+        branch=checkout or "main",
+        main_git_dir=main_git_dir,
+    )
+    remote = RemoteState(
+        origin=origin,
+        default_branch="main" if answered else None,
+        default_answered=answered,
+        behind_default=behind and checkout is None,
+        branch=checkout,
+        branch_remote=checkout,
+        behind_branch=behind and checkout is not None,
+    )
+    return Row(state=state, moved_at=NOW, remote=remote)
+
+
+def _succeed(_job: PullJob) -> Outcome:
+    return Outcome(ok=True, message="pulled 1 commit", branch="main")
+
+
+def test_pull_prints_each_result_and_exits_one_after_a_failure(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def run(job: PullJob) -> Outcome:
+        if job.path.name == "bad":
+            return Outcome(ok=False, message="fetch failed: no route")
+        return _succeed(job)
+
+    board = _PullBoard(
+        [_pull_row("good-one"), _pull_row("bad"), _pull_row("current", behind=False)],
+    )
+
+    assert cmd_pull(board, run=run) == 1
+
+    printed = capsys.readouterr()
+    assert board.forced == [True]
+    assert printed.out == "good-one  pulled 1 commit\n1 pulled, 1 failed\n"
+    assert printed.err == "bad       failed: fetch failed: no route\n"
+
+
+def test_pull_with_nothing_behind_prints_one_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rows = [
+        _pull_row("current", behind=False),
+        _pull_row("local", behind=False, answered=False, origin=None),
+    ]
+
+    assert cmd_pull(_PullBoard(rows), run=_succeed) == 0
+
+    printed = capsys.readouterr()
+    assert printed.out == "Nothing is behind its origin\n"
+    assert printed.err == ""
+
+
+def test_pull_names_the_origins_it_could_not_read(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gone = _pull_row("gone", behind=False, answered=False)
+    side = _pull_row(
+        "side",
+        behind=False,
+        answered=False,
+        main_git_dir=gone.state.family,
+    )
+    rows = [_pull_row("current", behind=False), gone, side]
+
+    assert cmd_pull(_PullBoard(rows), run=_succeed) == 0
+
+    printed = capsys.readouterr()
+    assert printed.out == "Nothing to pull from the origins that were read\n"
+    assert printed.err == "1 origin could not be read: gone\n"
+
+
+def test_pull_exits_one_when_no_origin_could_be_read(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rows = [_pull_row(f"r{n}", behind=False, answered=False) for n in range(7)]
+
+    assert cmd_pull(_PullBoard(rows), run=_succeed) == 1
+
+    err = capsys.readouterr().err
+    assert err == "7 origins could not be read: r0, r1, r2, r3, r4 and 2 more\n"
+
+
+def test_pull_with_remote_off_reads_nothing_and_exits_two(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    board = _PullBoard([_pull_row("one")], remote=False)
+
+    assert cmd_pull(board, run=_succeed) == 2
+
+    assert board.forced == []
+    assert "remote is false" in capsys.readouterr().err
+
+
+def test_pull_reports_an_exception_as_a_failed_pull(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def run(_job: PullJob) -> Outcome:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    assert cmd_pull(_PullBoard([_pull_row("one")]), run=run) == 1
+
+    assert "one  failed: pull could not run: boom" in capsys.readouterr().err
+
+
+def test_pull_runs_four_repos_at_once_and_one_per_family(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The first four slots go to four families, though one family has three jobs."""
+    main = _pull_row("main")
+    trees = [
+        _pull_row(name, main_git_dir=main.state.family, checkout=name)
+        for name in ("t0", "t1")
+    ]
+    others = [_pull_row(f"r{n}") for n in range(5)]
+    lock = threading.Lock()
+    active: Counter[Path] = Counter()
+    most: list[int] = []
+    # Passes only when four jobs run at once, and breaks after 5 s otherwise.
+    first_four = threading.Barrier(4)
+    started: list[PullJob] = []
+
+    def run(job: PullJob) -> Outcome:
+        with lock:
+            active[job.family] += 1
+            most.append(active.total())
+            assert active[job.family] == 1
+            started.append(job)
+            early = len(started) <= 4
+        if early:
+            first_four.wait(timeout=5)
+        time.sleep(0.01)
+        with lock:
+            active[job.family] -= 1
+        return _succeed(job)
+
+    assert cmd_pull(_PullBoard([main, *trees, *others]), run=run) == 0
+
+    assert max(most) == 4
+    assert len(started) == 8
+    assert capsys.readouterr().out.endswith("8 pulled\n")
+
+
+def test_ctrl_c_finishes_the_running_pulls_and_starts_no_other(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    before = signal.getsignal(signal.SIGINT)
+    first_four = threading.Barrier(4)
+    interrupted = threading.Event()
+
+    def run(job: PullJob) -> Outcome:
+        if first_four.wait(timeout=5) == 0:
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.2)
+            interrupted.set()
+        interrupted.wait(timeout=5)
+        return _succeed(job)
+
+    rows = [_pull_row(f"r{n}") for n in range(6)]
+
+    assert cmd_pull(_PullBoard(rows), run=run) == 130
+
+    printed = capsys.readouterr()
+    assert printed.out.endswith("4 pulled\n")
+    assert printed.err == "cboard: interrupted, 2 not started\n"
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_ctrl_c_during_the_remote_read_pulls_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    board = _PullBoard([_pull_row("one")])
+
+    def interrupt(**_kwargs: object) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(board, "read_remote", interrupt)
+
+    assert cmd_pull(board, run=_succeed) == 130
+    assert capsys.readouterr().err == "cboard: interrupted, nothing was pulled\n"
+
+
+def test_the_pull_command_does_not_import_textual() -> None:
+    code = (
+        "import sys; from cboard2 import cli; "
+        "cli.build_parser().parse_args(['pull']); "
+        "sys.exit(any(m in sys.modules for m in ('textual', 'cboard2.tui')))"
+    )
+
+    done = subprocess.run([sys.executable, "-c", code], check=False)  # noqa: S603
+
+    assert done.returncode == 0
+
+
+def test_pull_names_the_diverged_branches_it_left_out(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    row = _pull_row("api", checkout="fix")
+    row = replace(row, remote=replace(row.remote, diverged_branch=True))
+
+    assert cmd_pull(_PullBoard([row]), run=_succeed) == 0
+    assert capsys.readouterr().out == "Nothing to pull\n1 diverged, not pulled: api\n"

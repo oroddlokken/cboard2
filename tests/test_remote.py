@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from conftest import git as real_git
 
 from cboard2.constants import REMOTE_MAX_WORKERS
 from cboard2.discovery import Repo
@@ -2143,3 +2144,69 @@ def test_a_changed_upstream_moves_the_ref_mark(git_repo: Path) -> None:
 def test_a_family_with_no_git_directory_has_no_ref_mark(tmp_path: Path) -> None:
     """A path the mark cannot stat has to run both batches every poll."""
     assert ref_mark(tmp_path / "missing" / ".git") is None
+
+
+def _diverging(tmp_path: Path) -> tuple[Path, Repo, RemoteReader]:
+    """Return an origin, its clone, and a reader that found the clone's fix behind.
+
+    Both sides have a commit on ``fix`` that the other lacks, and the clone has not
+    fetched since.
+    """
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    real_git(origin, "init", "-q", "-b", "main")
+    (origin / "a.txt").write_text("a\n", encoding="utf-8")
+    real_git(origin, "add", ".")
+    real_git(origin, "commit", "-qm", "First")
+    real_git(origin, "branch", "fix")
+    clone = tmp_path / "clone"
+    real_git(tmp_path, "clone", "-q", "-b", "fix", str(origin), str(clone))
+    real_git(origin, "checkout", "-q", "fix")
+    for root, name in ((origin, "theirs"), (clone, "ours")):
+        (root / f"{name}.txt").write_text("b\n", encoding="utf-8")
+        real_git(root, "add", ".")
+        real_git(root, "commit", "-qm", name)
+    real_git(origin, "checkout", "-q", "main")  # HEAD names the default branch
+
+    repo = Repo(path=clone, name="clone", dormant=False)
+    reader = RemoteReader(gh=FakeGh(graphql=None, prs=None))
+    reader.read([repo], NOW)
+    return origin, repo, reader
+
+
+def test_a_branch_with_commits_on_both_sides_is_diverged_after_a_fetch(
+    tmp_path: Path,
+) -> None:
+    _origin, repo, reader = _diverging(tmp_path)
+    before = reader.cached(repo.path)
+    assert (before.behind_branch, before.diverged_branch) == (True, False)
+
+    real_git(repo.path, "fetch", "-q")
+    reader.refresh_local([repo])
+
+    after = reader.cached(repo.path)
+    assert (after.behind_branch, after.diverged_branch) == (True, True)
+
+
+def test_a_merge_clears_the_diverged_marker(tmp_path: Path) -> None:
+    _origin, repo, reader = _diverging(tmp_path)
+    real_git(repo.path, "fetch", "-q")
+    reader.refresh_local([repo])
+
+    real_git(repo.path, "merge", "-q", "--no-edit", "origin/fix")
+    reader.refresh_local([repo])
+
+    state = reader.cached(repo.path)
+    assert (state.behind_branch, state.diverged_branch) == (False, False)
+
+
+def test_a_fetched_branch_without_commits_of_its_own_is_only_behind(
+    tmp_path: Path,
+) -> None:
+    _origin, repo, reader = _diverging(tmp_path)
+    real_git(repo.path, "reset", "-q", "--hard", "HEAD~1")
+    real_git(repo.path, "fetch", "-q")
+    reader.refresh_local([repo])
+
+    state = reader.cached(repo.path)
+    assert (state.behind_branch, state.diverged_branch) == (True, False)

@@ -1,22 +1,29 @@
-"""Tests for the check-out-and-pull the dashboard's ``P`` key runs."""
+"""Tests for the pulls the dashboard's ``P`` and ``A`` keys run."""
 
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from conftest import git
+from conftest import git, git_may_fail
 
+from cboard2.board import Row
+from cboard2.gitstate import RepoState
 from cboard2.pull import (
     FETCH_TIMEOUT,
     PULL_TIMEOUT,
+    PullJob,
     Step,
     find_default_branch,
+    plan_pulls,
     pull_default,
+    run_job,
     run_step,
 )
+from cboard2.remote import RemoteState
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -665,3 +672,347 @@ def test_move_false_falls_back_to_the_pull_when_no_branch_is_named(
     assert [call for call in fake.calls if call[0] == "fetch"] == [
         ("fetch", "--prune", "origin"),
     ]
+
+
+def _commit(repo: Path, name: str, text: str = "text\n") -> None:
+    """Commit one file called ``name`` in ``repo``."""
+    (repo / name).write_text(text, encoding="utf-8")
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", f"Add {name}")
+
+
+def _on_a_branch(tmp_path: Path) -> tuple[Path, Path]:
+    """Return an origin and a clone on ``fix``, with both branches one behind."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-b", "main", "-q")
+    _commit(origin, "one.txt", "one\n")
+    git(origin, "branch", "fix")
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", str(origin), str(clone))
+    git(clone, "checkout", "-q", "fix")
+    _commit(origin, "main.txt")
+    git(origin, "checkout", "-q", "fix")
+    _commit(origin, "one.txt", "one, fixed\n")
+    return origin, clone
+
+
+def _sha(repo: Path, ref: str) -> str:
+    return git(repo, "rev-parse", ref).strip()
+
+
+def _job(
+    clone: Path, *, default: bool = False, checkout: str | None = "fix"
+) -> PullJob:
+    return PullJob(
+        path=clone,
+        family=clone / ".git",
+        default_branch="main",
+        update_default=default,
+        checkout=checkout,
+        checkout_remote=None if checkout is None else "fix",
+    )
+
+
+def test_a_job_fast_forwards_the_checked_out_branch_only(tmp_path: Path) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+    main = _sha(clone, "main")
+    steps: list[str] = []
+
+    outcome = run_job(_job(clone), on_step=steps.append)
+
+    assert outcome.ok is True
+    assert outcome.message == "1 new commit on fix"
+    assert steps == ["fetching fix", "updating fix"]
+    assert _sha(clone, "HEAD") == _sha(origin, "fix")
+    assert _sha(clone, "main") == main
+    assert git(clone, "symbolic-ref", "--short", "HEAD").strip() == "fix"
+
+
+def test_a_job_updates_both_branches_and_names_both(tmp_path: Path) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+
+    outcome = run_job(_job(clone, default=True))
+
+    assert outcome.ok is True
+    assert outcome.message == "1 new on main; 1 new on fix"
+    assert _sha(clone, "main") == _sha(origin, "main")
+    assert _sha(clone, "fix") == _sha(origin, "fix")
+
+
+def test_a_branch_under_another_name_on_origin_is_updated(tmp_path: Path) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+    git(clone, "branch", "-qm", "fix", "mine")
+
+    outcome = run_job(_job(clone, checkout="mine"))
+
+    assert outcome.message == "1 new commit on mine"
+    assert _sha(clone, "mine") == _sha(origin, "fix")
+
+
+def test_a_diverged_checkout_fails_and_the_default_branch_is_still_updated(
+    tmp_path: Path,
+) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+    _commit(clone, "mine.txt")
+    before = _sha(clone, "fix")
+
+    outcome = run_job(_job(clone, default=True))
+
+    assert outcome.ok is False
+    assert outcome.message.startswith("could not fast-forward fix: ")
+    assert "fast-forward, aborting" in outcome.message
+    assert outcome.message.endswith("; 1 new on main")
+    assert _sha(clone, "fix") == before
+    assert _sha(clone, "main") == _sha(origin, "main")
+
+
+def test_a_failed_default_branch_does_not_stop_the_checkout(tmp_path: Path) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+    git(clone, "checkout", "-q", "main")
+    _commit(clone, "mine.txt")
+    git(clone, "checkout", "-q", "fix")
+
+    outcome = run_job(_job(clone, default=True))
+
+    assert outcome.ok is False
+    assert outcome.message.startswith("could not fast-forward main")
+    assert outcome.message.endswith("; 1 new on fix")
+    assert _sha(clone, "fix") == _sha(origin, "fix")
+
+
+@pytest.mark.parametrize("autostash", ["false", "true"])
+def test_uncommitted_changes_elsewhere_survive_the_fast_forward(
+    tmp_path: Path, autostash: str
+) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+    git(clone, "config", "merge.autoStash", autostash)
+    (clone / "notes.txt").write_text("draft\n", encoding="utf-8")
+    git(clone, "add", "notes.txt")
+
+    outcome = run_job(_job(clone))
+
+    assert outcome.ok is True
+    assert _sha(clone, "fix") == _sha(origin, "fix")
+    assert (clone / "notes.txt").read_text(encoding="utf-8") == "draft\n"
+
+
+@pytest.mark.parametrize("autostash", ["false", "true"])
+def test_a_change_to_an_incoming_file_is_kept_and_reported(
+    tmp_path: Path, autostash: str
+) -> None:
+    _origin, clone = _on_a_branch(tmp_path)
+    git(clone, "config", "merge.autoStash", autostash)
+    (clone / "one.txt").write_text("my edit\n", encoding="utf-8")
+    before = _sha(clone, "HEAD")
+
+    outcome = run_job(_job(clone))
+
+    assert outcome.ok is False
+    assert "incoming commits change one.txt" in outcome.message
+    assert _sha(clone, "HEAD") == before
+    assert (clone / "one.txt").read_text(encoding="utf-8") == "my edit\n"
+
+
+def test_a_rebase_in_progress_keeps_head_where_it_is(tmp_path: Path) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+    git(clone, "fetch", "-q")
+    _commit(clone, "one.txt", "conflict\n")
+    git_may_fail(clone, "rebase", "origin/fix")
+    assert (clone / ".git" / "rebase-merge").exists()
+    before = _sha(clone, "HEAD")
+
+    outcome = run_job(_job(clone, default=True))
+
+    assert outcome.ok is False
+    assert outcome.message.startswith("fix is no longer checked out, not updated")
+    assert _sha(clone, "HEAD") == before
+    assert _sha(clone, "main") == _sha(origin, "main")
+
+
+def test_an_operation_that_leaves_head_on_the_branch_is_not_merged_into(
+    tmp_path: Path,
+) -> None:
+    _origin, clone = _on_a_branch(tmp_path)
+    git(clone, "bisect", "start")
+    before = _sha(clone, "HEAD")
+
+    outcome = run_job(_job(clone))
+
+    assert outcome.ok is False
+    assert outcome.message == "bisect in progress, fix not updated"
+    assert _sha(clone, "HEAD") == before
+
+
+def test_a_checkout_changed_since_the_plan_is_not_moved(tmp_path: Path) -> None:
+    _origin, clone = _on_a_branch(tmp_path)
+    git(clone, "checkout", "-qb", "other")
+    before = _sha(clone, "HEAD")
+
+    outcome = run_job(_job(clone))
+
+    assert outcome.ok is False
+    assert _sha(clone, "HEAD") == before
+
+
+def test_a_default_branch_checked_out_elsewhere_is_not_reported_as_updated(
+    tmp_path: Path,
+) -> None:
+    _origin, clone = _on_a_branch(tmp_path)
+    git(clone, "worktree", "add", "-q", str(tmp_path / "side"), "main")
+
+    outcome = run_job(_job(clone, default=True, checkout=None))
+
+    assert outcome.ok is False
+    assert outcome.message == "main is checked out in side, not updated"
+
+
+def test_a_checked_out_default_branch_is_rebased_and_counts_only_new_commits(
+    tmp_path: Path,
+) -> None:
+    origin, clone = _on_a_branch(tmp_path)
+    git(clone, "checkout", "-q", "main")
+    _commit(clone, "mine.txt")
+
+    outcome = run_job(_job(clone, default=True, checkout=None))
+
+    assert outcome.ok is True
+    assert outcome.message == "1 new commit on main"
+    assert _sha(clone, "main~1") == _sha(origin, "main")
+
+
+def test_a_job_outside_a_repo_is_reported(tmp_path: Path) -> None:
+    outcome = run_job(_job(tmp_path))
+
+    assert outcome.ok is False
+    assert outcome.message == "not a git repository"
+
+
+def _row(
+    name: str,
+    *,
+    branch: str | None = "fix",
+    behind_default: bool = False,
+    behind_branch: bool = False,
+    operation: str = "none",
+    family: str | None = None,
+) -> Row:
+    state = RepoState(
+        path=Path("/git") / name,
+        name=name,
+        dormant=False,
+        readable=True,
+        polled_at=0.0,
+        branch=branch,
+        detached=branch is None,
+        operation=operation,
+        main_git_dir=None if family is None else Path("/git") / family / ".git",
+    )
+    remote = RemoteState(
+        default_branch="main",
+        behind_default=behind_default,
+        branch=branch,
+        branch_remote=branch,
+        behind_branch=behind_branch,
+    )
+    return Row(state=state, moved_at=None, remote=remote)
+
+
+def test_only_rows_behind_their_origin_are_planned() -> None:
+    jobs = plan_pulls(
+        [
+            _row("current"),
+            _row("default", behind_default=True),
+            _row("branch", behind_branch=True),
+        ]
+    )
+
+    assert [(job.path.name, job.update_default, job.checkout) for job in jobs] == [
+        ("default", True, None),
+        ("branch", False, "fix"),
+    ]
+
+
+def test_a_family_updates_its_default_branch_where_it_is_checked_out() -> None:
+    jobs = plan_pulls(
+        [
+            _row("app", behind_default=True),
+            _row("idle", behind_default=True, family="app"),
+            _row("own", behind_default=True, behind_branch=True, family="app"),
+            _row("main", branch="main", behind_default=True, family="app"),
+        ]
+    )
+
+    assert [(job.path.name, job.update_default, job.checkout) for job in jobs] == [
+        ("own", False, "fix"),
+        ("main", True, None),
+    ]
+    assert len({job.family for job in jobs}) == 1
+
+
+def test_a_family_without_the_default_branch_checked_out_uses_its_first_row() -> None:
+    jobs = plan_pulls(
+        [
+            _row("app", behind_default=True),
+            _row("side", behind_default=True, family="app"),
+        ]
+    )
+
+    assert [job.path.name for job in jobs] == ["app"]
+
+
+def test_a_halted_checkout_is_left_out_of_the_plan() -> None:
+    jobs = plan_pulls(
+        [
+            _row("both", behind_default=True, behind_branch=True, operation="merge"),
+            _row("only", behind_branch=True, operation="rebase"),
+        ]
+    )
+
+    assert [(job.path.name, job.update_default, job.checkout) for job in jobs] == [
+        ("both", True, None),
+    ]
+
+
+def _diverged(row: Row, **state: object) -> Row:
+    """Return ``row`` with an upstream on origin and one commit of its own."""
+    changed = replace(
+        row.state,
+        upstream=f"origin/{row.state.branch}",
+        ahead=1,
+        **state,  # pyright: ignore[reportArgumentType]
+    )
+    return replace(row, state=changed)
+
+
+def test_a_diverged_checkout_gets_no_job() -> None:
+    alone = _diverged(_row("alone", behind_branch=True))
+    both = _diverged(_row("both", behind_branch=True, behind_default=True))
+    found = _row("found", behind_branch=True)
+    found = replace(found, remote=replace(found.remote, diverged_branch=True))
+
+    jobs = plan_pulls([alone, both, found])
+
+    assert [row.branch_diverged for row in (alone, both, found)] == [True] * 3
+    assert [(job.path.name, job.update_default, job.checkout) for job in jobs] == [
+        ("both", True, None),
+    ]
+
+
+def test_a_diverged_default_branch_is_planned_only_where_a_rebase_can_run() -> None:
+    clean = _diverged(_row("clean", branch="main", behind_default=True))
+    dirty = _diverged(_row("dirty", branch="main", behind_default=True), unstaged=1)
+    aside = _row("aside", behind_default=True)
+    aside = replace(aside, remote=replace(aside.remote, diverged_default=True))
+
+    jobs = plan_pulls([clean, dirty, aside])
+
+    assert [job.path.name for job in jobs] == ["clean"]
+
+
+def test_commits_ahead_of_another_remote_do_not_count_as_diverged() -> None:
+    row = _diverged(_row("fork", behind_branch=True))
+    row = replace(row, state=replace(row.state, upstream="fork/fix"))
+
+    assert row.branch_diverged is False
+    assert len(plan_pulls([row])) == 1
