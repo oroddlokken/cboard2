@@ -72,6 +72,17 @@ _GIT_ENV = {
 """Env that stops git in test repos from reading the global and system git config."""
 
 
+@pytest.fixture(autouse=True)
+def _isolated_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set the test git env for the git commands that cboard2 runs itself.
+
+    :func:`git` only sets it for its own commands. Without this, a pull that
+    rebases uses the machine's git identity, and fails where there is none.
+    """
+    for name, value in _GIT_ENV.items():
+        monkeypatch.setenv(name, value)
+
+
 def git(cwd: Path, *args: str) -> str:
     """Run git in ``cwd`` and return stdout, raising on a non-zero exit."""
     return _git(cwd, args, check=True).stdout
