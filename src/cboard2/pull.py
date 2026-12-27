@@ -583,16 +583,23 @@ def _pull(
     when the branch has commits of its own or the incoming commits touch a file that
     has uncommitted changes. So a dirty working tree gets the weaker pull and keeps
     its changes, rather than the pull refusing to run at all.
+
+    A rebase that stops partway is aborted, so the branch is back at the commit it
+    was on. One that was in progress before the pull is the user's, and is kept.
     """
     before = _head_sha(root, runner)
     # Not `git status`: it also lists untracked files, which do not stop a rebase.
     clean = runner(root, ("diff", "--quiet", "HEAD")).ok
     how = "--rebase" if clean else "--ff-only"
+    was_rebasing = _is_rebasing(root, runner)
     on_step(f"pulling {branch}")
     step = runner(root, ("pull", how, ORIGIN, branch))
 
     if not step.ok:
-        return Outcome(ok=False, message=_reason("pull failed", step), branch=branch)
+        message = f"pull failed: {_complaint(step)}"
+        if not was_rebasing and _is_rebasing(root, runner):
+            message = f"{message}, {_abort_rebase(root, runner)}"
+        return Outcome(ok=False, message=message, branch=branch)
 
     after = _head_sha(root, runner)
     return Outcome(
@@ -600,6 +607,20 @@ def _pull(
         message=_summary(root, before, after, runner, clean=clean),
         branch=branch,
     )
+
+
+def _is_rebasing(root: Path, runner: StepRunner) -> bool:
+    """Return True when a rebase is in progress in this working tree."""
+    located = runner(root, ("rev-parse", "--absolute-git-dir"))
+    return located.ok and read_operation(Path(located.out.strip())) == "rebase"
+
+
+def _abort_rebase(root: Path, runner: StepRunner) -> str:
+    """Abort the rebase in progress, and return what to tell the user about it."""
+    aborted = runner(root, ("rebase", "--abort"))
+    if aborted.ok:
+        return "rebase aborted"
+    return f"and the rebase could not be aborted: {_complaint(aborted)}"
 
 
 def _summary(
@@ -637,20 +658,29 @@ def _head_sha(root: Path, runner: StepRunner) -> str | None:
 
 
 def _reason(prefix: str, step: Step) -> str:
-    """Return ``prefix`` with git's own first line of complaint, when it gave one."""
+    """Return ``prefix`` with git's own first line of complaint, when it gave one.
+
+    A fetch that reached the origin prints ``From <url>`` first, and its complaint
+    after that.
+    """
     detail = _first_line(step)
+    if detail.startswith("From "):
+        detail = _complaint(step)
     return f"{prefix}: {detail}" if detail else prefix
 
 
 def _complaint(step: Step) -> str:
-    """Return the line on which git says why a merge stopped.
+    """Return the line on which git says why a fetch, merge or pull stopped.
 
     The first line is not it: git prints ``Updating a1b2..c3d4`` on stdout before it
     refuses to overwrite a changed file, and hints before it refuses a branch that
-    has diverged.
+    has diverged. A fetch prints ``From <url>`` first, and marks a branch it did not
+    update with ``! [rejected]``.
     """
     lines = step.err.splitlines()
     for index, line in enumerate(lines):
+        if line.startswith(" ! ["):
+            return " ".join(line.split()[1:])
         if not line.startswith(("error: ", "fatal: ")):
             continue
         # Git lists the files it would overwrite on the lines after, each after a tab.

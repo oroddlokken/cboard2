@@ -325,7 +325,7 @@ def test_a_failed_pull_message_contains_gits_reason(tmp_path: Path) -> None:
     outcome = pull_default(tmp_path, runner=git)
 
     assert outcome.ok is False
-    assert outcome.message == "pull failed: fatal: refusing to merge"
+    assert outcome.message == "pull failed: refusing to merge"
 
 
 @pytest.mark.parametrize(
@@ -559,7 +559,9 @@ def test_move_false_reports_a_diverged_default_branch_and_writes_nothing(
 
     assert outcome.ok is False
     assert outcome.branch == "main"
-    assert outcome.message.startswith("could not fast-forward main")
+    assert outcome.message == (
+        "could not fast-forward main: [rejected] main -> main (non-fast-forward)"
+    )
     assert git(clone, "rev-parse", "main").strip() == before
     assert git(clone, "symbolic-ref", "--short", "HEAD").strip() == "feat/x"
 
@@ -879,6 +881,79 @@ def test_a_checked_out_default_branch_is_rebased_and_counts_only_new_commits(
     assert outcome.ok is True
     assert outcome.message == "1 new commit on main"
     assert _sha(clone, "main~1") == _sha(origin, "main")
+
+
+def _diverged_on_one_file(tmp_path: Path) -> Path:
+    """Return a clone on ``main`` whose own commit conflicts with the origin's."""
+    _origin, clone = _on_a_branch(tmp_path)
+    git(clone, "checkout", "-q", "main")
+    _commit(clone, "main.txt", "mine\n")
+    return clone
+
+
+def test_a_pull_that_conflicts_aborts_its_rebase(tmp_path: Path) -> None:
+    clone = _diverged_on_one_file(tmp_path)
+    before = _sha(clone, "main")
+
+    outcome = run_job(_job(clone, default=True, checkout=None))
+
+    assert outcome.ok is False
+    assert outcome.message.startswith("pull failed: could not apply ")
+    assert outcome.message.endswith("Add main.txt, rebase aborted")
+    assert git(clone, "symbolic-ref", "--short", "HEAD").strip() == "main"
+    assert _sha(clone, "HEAD") == before
+    assert not (clone / ".git" / "rebase-merge").exists()
+    assert git(clone, "status", "--porcelain") == ""
+
+
+def test_a_rebase_without_an_identity_is_aborted_and_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _origin, clone = _on_a_branch(tmp_path)
+    git(clone, "checkout", "-q", "main")
+    _commit(clone, "mine.txt")
+    git(clone, "config", "user.useConfigOnly", "true")
+    before = _sha(clone, "main")
+    for name in ("NAME", "EMAIL"):
+        monkeypatch.delenv(f"GIT_COMMITTER_{name}")
+    monkeypatch.delenv("EMAIL", raising=False)
+
+    outcome = run_job(_job(clone, default=True, checkout=None))
+
+    assert outcome.ok is False
+    assert "no email was given" in outcome.message
+    assert outcome.message.endswith(", rebase aborted")
+    assert git(clone, "symbolic-ref", "--short", "HEAD").strip() == "main"
+    assert _sha(clone, "HEAD") == before
+
+
+def test_a_rebase_in_progress_before_the_pull_is_not_aborted(tmp_path: Path) -> None:
+    clone = _diverged_on_one_file(tmp_path)
+    git_may_fail(clone, "rebase", "--exec", "false", "HEAD~1")
+    assert (clone / ".git" / "rebase-merge").exists()
+
+    outcome = pull_default(clone, default_branch="main")
+
+    assert outcome.ok is False
+    assert outcome.message.startswith("pull failed: ")
+    assert "abort" not in outcome.message
+    assert (clone / ".git" / "rebase-merge").exists()
+
+
+def test_a_rebase_that_cannot_be_aborted_is_reported(tmp_path: Path) -> None:
+    clone = _diverged_on_one_file(tmp_path)
+
+    def runner(root: Path, args: Sequence[str]) -> Step:
+        if tuple(args) == ("rebase", "--abort"):
+            return _err("fatal: could not move back to main")
+        return run_step(root, args)
+
+    outcome = run_job(_job(clone, default=True, checkout=None), runner=runner)
+
+    assert outcome.ok is False
+    assert outcome.message.endswith(
+        ", and the rebase could not be aborted: could not move back to main"
+    )
 
 
 def test_a_job_outside_a_repo_is_reported(tmp_path: Path) -> None:

@@ -16,6 +16,8 @@
 ### Fixed
 
 - **`D` shows an error when the `dormant` key in the config file cannot be edited.** The dashboard exited with an exception when the key was not a list, or the list was not closed (closes cboard2-2ivk).
+- **A failed pull shows git's reason.** The message was the first line git printed, often `From <origin url>`. It is now the line that says what went wrong, such as `could not apply 6a2ba5d... Fix login` (closes cboard2-38nu).
+- **A pull that stops during its rebase aborts it.** After a conflict, for example, the repo was left with a rebase in progress and a detached HEAD. The branch now returns to the commit it was on, and the message says so. A rebase you started yourself is kept (closes cboard2-1vva).
 
 ### Development
 
