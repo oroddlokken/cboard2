@@ -147,6 +147,15 @@ def test_overlapping_roots_return_each_repo_once(
     assert [found.path for found in discover(config)] == [repo]
 
 
+def test_a_root_can_be_a_single_repo(make_repo: RepoFactory) -> None:
+    wanted = make_repo("wanted")
+    make_repo("sibling")
+
+    found = discover(_config(wanted))
+
+    assert [repo.path for repo in found] == [wanted]
+
+
 def test_dot_directories_are_not_walked(tree: Path, make_repo: RepoFactory) -> None:
     make_repo(".cache/hidden")
     visible = make_repo("visible")

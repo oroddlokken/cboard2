@@ -96,14 +96,14 @@ when a pull failed or no origin could be read, and 2 when `remote` is `false`.
 Every key has a default, so the file is optional.
 
 ```toml
-roots = ["~/git", "~/work"]
+roots = ["~/git", "~/work", "~/src/one-repo"]
 max_depth = 2
 dormant = ["~/git/old-thing"]
 ```
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `roots` | `["~/git"]` | Directories to search for repos |
+| `roots` | `["~/git"]` | Directories to search for repos. A root can also be a single repo, such as `~/src/one-repo`; the other repos in `~/src` are then not watched |
 | `max_depth` | `1` | Levels below a root to descend. Use `2` for `~/git/<org>/<repo>` |
 | `dormant` | `[]` | Repos polled once per dormant interval instead of every 2 seconds |
 | `dormant_interval` | `4h` | How often a dormant repo is polled |
