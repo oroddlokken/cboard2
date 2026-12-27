@@ -21,6 +21,7 @@
 
 ### Development
 
+- **`just readme-screenshots` takes the image in the README again.** It opens `demo.py` without a terminal and saves `assets/cboard2.png`, which showed the old table (closes cboard2-3e06).
 - **CI skips lint and the tests for code that already passed.** A release pull request changes only `CHANGELOG.md`, so a release runs them 3 times on GitHub, once per Python version, instead of 10. "Re-run all jobs" still runs everything, and a push that changes only issues starts no run.
 - **`just lint-all` and CI also run ty, pinned to 1.5.0.** Pyright still runs, and `just lint-ty` runs ty alone (closes cboard2-3618).
 

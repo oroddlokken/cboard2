@@ -2,6 +2,8 @@
 
     uv run python demo.py
 
+``just readme-screenshots`` takes the image in README.md from it.
+
 Nothing here reads git or GitHub: the rows are built in this file, so a
 screenshot shows the same repos on any machine and no private repo name appears
 in an image. The module attributes that would still check the

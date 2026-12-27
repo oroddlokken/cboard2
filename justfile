@@ -62,6 +62,11 @@ tui-compare folder *args:
 tui-compare-check folder *args:
     uv run --with 'playwright>=1.66.1,<2' python scripts/tui_compare.py "$@" --check
 
+# The repos in it are invented. Needs Chromium: uvx playwright install chromium
+# take the screenshot in README.md again
+readme-screenshots:
+    uv run --with 'playwright>=1.66.1,<2' python scripts/readme_screenshots.py
+
 # fail a source distribution (sdist) that grew or picked up an unexpected entry
 check-sdist:
     #!/usr/bin/env bash
