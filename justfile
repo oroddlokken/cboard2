@@ -51,6 +51,17 @@ test-changed:
 test-all:
     COVERAGE_CORE=sysmon uv run pytest --timeout 60 -n 8 tests --cov-report=html --cov=src/cboard2
 
+# docs/comparing-designs.md has the method; serve invented repos only
+# show the Textual designs in a folder side by side in a browser
+[positional-arguments]
+tui-compare folder *args:
+    uv run python scripts/tui_compare.py "$@"
+
+# save a screenshot of every Textual design in a folder, and report those that fail
+[positional-arguments]
+tui-compare-check folder *args:
+    uv run --with 'playwright>=1.66.1,<2' python scripts/tui_compare.py "$@" --check
+
 # fail a source distribution (sdist) that grew or picked up an unexpected entry
 check-sdist:
     #!/usr/bin/env bash
