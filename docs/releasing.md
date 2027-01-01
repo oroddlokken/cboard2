@@ -10,6 +10,12 @@ force-pushed with lease. The script then stamps `CHANGELOG.md`, pushes the branc
 `vX.Y.Z-rc.N` tag, and opens a pull request if there is none. It keeps running until the pull
 request is merged and `publish.yml` has finished; pass `-W` to exit once the pull request is open.
 
+CI on `main` is required too, and the script waits for it while the local checks run. Nothing is
+pushed before it has passed. `main` must be pushed, and the release is made from the commit `main` was
+on when the script started. `--skip-checks` skips the local run, not CI. `scripts/wait-for-main-ci`
+does the waiting. When only `.dogcats/` changed since the last CI run, it uses that run, because
+`ci.yml` does not run for such a push.
+
 The branch work happens in this clone rather than in a worktree. The tree has to be clean, and
 the script checks out `release/v<version>` and returns you to the branch you started on. The
 `just` recipe runs `git pull origin main` after the script.
