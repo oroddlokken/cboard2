@@ -7,6 +7,7 @@ import contextlib
 import shutil
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -68,6 +69,7 @@ if TYPE_CHECKING:
     from rich.text import Text
     from textual.content import Content
     from textual.notifications import SeverityLevel
+    from textual.pilot import Pilot
 
 NEVER = 100_000.0
 """A poll interval (``refresh_interval``) long enough that only explicit polls run."""
@@ -2330,6 +2332,82 @@ async def test_pulls_past_the_cap_wait_their_turn(
 
     assert peak == 8
     assert len(runs) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_poll_runs_while_every_pull_worker_is_busy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The polls use asyncio's default pool, which is small on a small machine."""
+    # One thread for the poll and one for this test's own waits.
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(2))
+    started = threading.Semaphore(0)
+    release = threading.Event()
+    polled = threading.Event()
+
+    def blocking_pull(_root: Path, **_kwargs: object) -> Outcome:
+        started.release()
+        release.wait(timeout=10.0)
+        return Outcome(ok=False, message="stopped", branch="main")
+
+    def refresh(**_kwargs: object) -> list[Row]:
+        polled.set()
+        return []
+
+    monkeypatch.setattr("cboard2.tui.pull_default", blocking_pull)
+    board = _board(tmp_path)
+    app = CboardApp(board, refresh_interval=NEVER, clock=lambda: 0.0)
+
+    async with app.run_test() as pilot:
+        await _settle(app)
+        app.apply_rows([_row(f"repo{index}", remote=BEHIND) for index in range(8)])
+        await pilot.pause()
+        for _ in range(8):
+            await pilot.press("P")
+            await pilot.press("down")
+        for _ in range(8):
+            assert await _wait_for_a_pull(started)
+
+        monkeypatch.setattr(board, "refresh", refresh)
+        app.poll()
+        ran = await asyncio.to_thread(polled.wait, 5.0)
+        release.set()
+        await _settle(app)
+
+    assert ran
+
+
+@pytest.mark.asyncio
+async def test_quitting_waits_for_a_running_pull(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pull left in a thread could call back into an event loop that has stopped."""
+    started = threading.Semaphore(0)
+    finished = threading.Event()
+
+    def slow_pull(_root: Path, **_kwargs: object) -> Outcome:
+        started.release()
+        time.sleep(0.5)
+        finished.set()
+        return Outcome(ok=False, message="stopped", branch="main")
+
+    monkeypatch.setattr("cboard2.tui.pull_default", slow_pull)
+    app = CboardApp(_board(tmp_path), refresh_interval=NEVER, clock=lambda: 0.0)
+
+    async def quit_during_a_pull(pilot: Pilot[None]) -> None:
+        await _settle(app)
+        app.apply_rows([_row("repo", remote=BEHIND)])
+        await pilot.pause()
+        await pilot.press("P")
+        assert await _wait_for_a_pull(started)
+        assert not finished.is_set()
+        app.exit()
+
+    await app.run_async(headless=True, auto_pilot=quit_during_a_pull)
+
+    assert finished.is_set()
 
 
 def test_the_pr_cell_reads_the_checks_state_once_per_row(

@@ -8,12 +8,15 @@ Textual is imported here and nowhere else; :mod:`cboard2.app` says why.
 
 from __future__ import annotations
 
+import asyncio
 import heapq
 import time
 from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from rich.cells import cell_len
 from rich.text import Text
@@ -709,11 +712,25 @@ class CboardApp(App[None]):
         self._summary_shown = Text()
         self._switch_asked: tuple[Path, str | None] | None = None
         self._pull_runner = SharedSshRunner()
+        # Not asyncio's default pool, which the polls use: on a machine with four
+        # cores it has eight threads, and eight pulls would leave none for a poll.
+        self._pull_pool = ThreadPoolExecutor(PULL_MAX_WORKERS, "pull")
         self._pulling: set[Path] = set()
         self._pull_queue: deque[tuple[PullJob, bool]] = deque()
         self._pulls_running: dict[Path, Path] = {}  # repo path to its family
         self._pulls: dict[Path, PullStatus] = {}  # kept until the result is dismissed
         self._expanded: set[Path] = set()
+
+    async def run_async(self, **options: Any) -> None:
+        """Run the app, then wait for the pulls that are still running.
+
+        The wait is inside the event loop, because a pull hands its outcome back
+        through it, and after Textual has restored the terminal.
+        """
+        try:
+            await super().run_async(**options)
+        finally:
+            await asyncio.to_thread(self._pull_pool.shutdown)
 
     def compose(self) -> ComposeResult:
         """Lay out the header, name filter, summary line, repo table and footer.
@@ -1317,12 +1334,20 @@ class CboardApp(App[None]):
         self._pull_queue.append((job, move))
         return True
 
-    @work(thread=True, group="pull")
-    def pull(self, job: PullJob, *, move: bool) -> None:
-        """Run the pull off the UI thread, then hand the outcome back.
+    @work(group="pull")
+    async def pull(self, job: PullJob, *, move: bool) -> None:
+        """Run the pull in the pool for pulls, and wait for it.
 
         Not exclusive: pulling two repos one after the other should finish
         both, and a fetch already under way cannot be interrupted anyway.
+        """
+        await asyncio.get_running_loop().run_in_executor(
+            self._pull_pool,
+            partial(self.pull_in_thread, job, move=move),
+        )
+
+    def pull_in_thread(self, job: PullJob, *, move: bool) -> None:
+        """Pull one repo off the UI thread, then hand the outcome back.
 
         ``finally`` rather than ``except`` alone: :meth:`pulled` is what
         removes the path from ``self._pulling``, so a path that skipped it
