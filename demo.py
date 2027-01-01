@@ -1114,7 +1114,9 @@ def demo_app() -> CboardApp:
     rows = demo_rows(now)
     board = DemoBoard(rows, demo_entries(now, rows), read_at=now - 400)
 
-    def run_job(job: PullJob, *, on_step: Callable[[str], None]) -> Outcome:
+    def run_job(
+        job: PullJob, *, on_step: Callable[[str], None], **_kwargs: object
+    ) -> Outcome:
         branch = job.default_branch if job.update_default else job.checkout
         return _demo_pull(board, job.path, branch or "main", on_step)
 
@@ -1123,6 +1125,7 @@ def demo_app() -> CboardApp:
         *,
         default_branch: str | None,
         on_step: Callable[[str], None],
+        **_kwargs: object,
     ) -> Outcome:
         return _demo_pull(board, root, default_branch or "main", on_step)
 

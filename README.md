@@ -151,6 +151,10 @@ reports both; those repos show no pull requests and no merged marker. The remote
 reads never fetch: rewriting `refs/remotes/origin/*` under you would change what
 your next `git log` shows. `P`, `A` and `cboard pull` do fetch.
 
+Those fetches share one SSH connection per host, which is closed when cboard exits.
+With `GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand` or a `ControlPath` for the host
+in your SSH config, cboard leaves SSH to your own setup.
+
 A checkout is compared against the branch its upstream names, or against the
 same name on `origin` when it tracks nothing. A branch that tracks another remote
 is not compared, and the `↑↓` column keeps its own meaning: it is read from your

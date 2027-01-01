@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
 from cboard2.board import Board
@@ -34,6 +35,7 @@ from cboard2.rowtext import (
     remote_text,
     state_text,
 )
+from cboard2.sshshare import SharedSshRunner
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -86,7 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     board = Board(config)
     if args.command == "pull":
-        return cmd_pull(board)
+        return cmd_pull(board, run=partial(run_job, runner=SharedSshRunner()))
     since: float | None = args.since
     remote = args.remote or args.refresh
     if remote:

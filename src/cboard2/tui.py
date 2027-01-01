@@ -43,6 +43,7 @@ from cboard2.gitstate import NO_OPERATION
 from cboard2.pull import Outcome, PullJob, plan_pulls, pull_default, run_job
 from cboard2.remote import CHECKS_FAILING, ORIGIN, checks_mark
 from cboard2.rowtext import relative
+from cboard2.sshshare import SharedSshRunner
 from cboard2.tablecells import (
     FOLD_PREFIX,
     NARROW_BELOW,
@@ -707,6 +708,7 @@ class CboardApp(App[None]):
         self._read_unshown = False
         self._summary_shown = Text()
         self._switch_asked: tuple[Path, str | None] | None = None
+        self._pull_runner = SharedSshRunner()
         self._pulling: set[Path] = set()
         self._pull_queue: deque[tuple[PullJob, bool]] = deque()
         self._pulls_running: dict[Path, Path] = {}  # repo path to its family
@@ -1336,10 +1338,11 @@ class CboardApp(App[None]):
                 outcome = pull_default(
                     job.path,
                     default_branch=job.default_branch,
+                    runner=self._pull_runner,
                     on_step=report,
                 )
             else:
-                outcome = run_job(job, on_step=report)
+                outcome = run_job(job, runner=self._pull_runner, on_step=report)
         except Exception as exc:  # noqa: BLE001
             outcome = Outcome(ok=False, message=f"pull could not run: {exc}")
         finally:

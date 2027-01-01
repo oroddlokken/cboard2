@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING
 from cboard2.gitstate import NO_OPERATION, read_operation
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from cboard2.board import Row
 
@@ -175,8 +175,15 @@ def plan_pulls(rows: Iterable[Row]) -> list[PullJob]:
     return jobs
 
 
-def run_step(root: Path, args: Sequence[str]) -> Step:
+def run_step(
+    root: Path,
+    args: Sequence[str],
+    *,
+    env: Mapping[str, str] = MappingProxyType({}),
+) -> Step:
     """Run one git command in ``root``, keeping its exit code and both streams.
+
+    ``env`` is added to the environment of this process.
 
     A timeout or a git that cannot run returns a failed step instead of raising.
     """
@@ -187,7 +194,7 @@ def run_step(root: Path, args: Sequence[str]) -> Step:
             text=True,
             timeout=_STEP_TIMEOUTS.get(args[0], PULL_TIMEOUT),
             check=False,
-            env={**os.environ, **_PULL_ENV},
+            env={**os.environ, **_PULL_ENV, **env},
         )
     except subprocess.TimeoutExpired:
         return Step(ok=False, out="", err=f"git {args[0]} timed out")

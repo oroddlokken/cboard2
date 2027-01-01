@@ -2691,6 +2691,7 @@ async def test_shift_a_from_the_first_press_to_the_dismissed_result(
         job: PullJob,
         *,
         on_step: Callable[[str], None],
+        **_kwargs: object,
     ) -> Outcome:
         on_step("fetching feature/a-branch-with-a-long-name")
         release.wait(timeout=5.0)
@@ -2961,7 +2962,9 @@ async def test_a_pull_step_rewrites_one_cell(
     stepped = threading.Event()
     release = threading.Event()
 
-    def two_steps(_job: PullJob, *, on_step: Callable[[str], None]) -> Outcome:
+    def two_steps(
+        _job: PullJob, *, on_step: Callable[[str], None], **_kwargs: object
+    ) -> Outcome:
         on_step("fetching")
         stepped.set()
         release.wait(timeout=5.0)
