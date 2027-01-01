@@ -1071,3 +1071,68 @@ def test_pull_names_the_diverged_branches_it_left_out(
 
     assert cmd_pull(_PullBoard([row]), run=_succeed) == 0
     assert capsys.readouterr().out == "Nothing to pull\n1 diverged, not pulled: api\n"
+
+
+def test_pull_excludes_a_repo_with_its_worktrees(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    api = _pull_row("api")
+    tree = _pull_row("api-fix", main_git_dir=api.state.family, checkout="fix")
+    gone = _pull_row("gone", behind=False, answered=False)
+    fork = _pull_row("fork", checkout="fix")
+    fork = replace(fork, remote=replace(fork.remote, diverged_branch=True))
+    board = _PullBoard([api, tree, gone, fork, _pull_row("other")])
+    pulled: list[str] = []
+
+    def run(job: PullJob) -> Outcome:
+        pulled.append(job.path.name)
+        return _succeed(job)
+
+    assert cmd_pull(board, exclude=["api", "gone", "fork"], run=run) == 0
+
+    printed = capsys.readouterr()
+    assert pulled == ["other"]
+    assert printed.out == "other  pulled 1 commit\n1 pulled\n"
+    assert printed.err == ""
+
+
+@pytest.mark.parametrize("name", ["api", "api-fix"])
+def test_pull_excludes_a_family_by_any_of_its_names(name: str) -> None:
+    """The repo of a worktree can be outside the roots, and then has no row."""
+    git_dir = Path("/elsewhere/api/.git")
+    rows = [
+        _pull_row(tree, main_git_dir=git_dir, checkout=tree)
+        for tree in ("api-fix", "api-new")
+    ]
+    pulled: list[PullJob] = []
+
+    def run(job: PullJob) -> Outcome:
+        pulled.append(job)
+        return _succeed(job)
+
+    assert cmd_pull(_PullBoard(rows), exclude=[name], run=run) == 0
+    assert pulled == []
+
+
+@pytest.mark.parametrize(("answered", "code"), [(True, 0), (False, 1)])
+def test_pull_notes_an_excluded_name_that_matches_no_repo(
+    capsys: pytest.CaptureFixture[str],
+    *,
+    answered: bool,
+    code: int,
+) -> None:
+    board = _PullBoard([_pull_row("one", behind=answered, answered=answered)])
+
+    assert cmd_pull(board, exclude=["absent"], run=_succeed) == code
+
+    err = capsys.readouterr().err
+    assert err.startswith("cboard: --exclude absent: no repo has this name\n")
+
+
+def test_pull_exclude_can_be_given_more_than_once() -> None:
+    parser = build_parser()
+
+    args = parser.parse_args(["pull", "--exclude", "a b", "--exclude", "c"])
+
+    assert args.exclude == ["a b", "c"]
+    assert parser.parse_args(["pull"]).exclude == []

@@ -79,6 +79,7 @@ cboard json --limit 10     # at most 10 rows, the most recently active family fi
 cboard busy --since 5m     # exit 0 if any repo was active in the last 5 minutes
 cboard busy --remote       # exit 0 if anything is behind or has a pull request too
 cboard pull                # pull every repo that is behind, as A does
+cboard pull --exclude api  # the same, without api and its worktrees
 ```
 
 `busy` is meant for a tmux statusline or a shell guard. `--since` takes `30s`,
@@ -89,6 +90,9 @@ instead, and implies `--remote`.
 
 `pull` reads the origins now and prints one line per repo as it finishes. It exits 1
 when a pull failed or no origin could be read, and 2 when `remote` is `false`.
+`--exclude NAME` leaves out a repo and its worktrees, for a script that updates that
+repo at the same time. It can be given more than once, and a name that matches no repo
+prints a note and does not change the exit code.
 
 ## Config
 

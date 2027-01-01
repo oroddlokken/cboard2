@@ -5,6 +5,7 @@
 ### Added
 
 - **`cboard pull` pulls every repo that is behind its origin, without opening the dashboard.** It reads the origins now, does what `A` does and prints one line per repo as it finishes. It exits 1 when a pull failed or no origin could be read (closes cboard2-546c).
+- **`cboard pull --exclude NAME` leaves out a repo and its worktrees.** Use it when another script updates that repo at the same time. It can be given more than once, and a name that matches no repo prints a note without changing the exit code (closes cboard2-tgic).
 
 ### Changed
 

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Protocol
 from cboard2.board import Board
 from cboard2.config import ConfigError, load_config
 from cboard2.constants import PULL_MAX_WORKERS
+from cboard2.discovery import main_name
 from cboard2.duration import parse_duration
 from cboard2.pull import Outcome, plan_pulls, run_job
 from cboard2.remote import PR_SEARCH_LIMIT, worst_checks
@@ -88,7 +89,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     board = Board(config)
     if args.command == "pull":
-        return cmd_pull(board, run=partial(run_job, runner=SharedSshRunner()))
+        return cmd_pull(
+            board,
+            exclude=args.exclude,
+            run=partial(run_job, runner=SharedSshRunner()),
+        )
     since: float | None = args.since
     remote = args.remote or args.refresh
     if remote:
@@ -165,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
                 type=row_limit,
                 help="print at most N rows; without it every row is printed",
             )
-    sub.add_parser(
+    pull = sub.add_parser(
         "pull",
         help="pull every repo that is behind its origin",
         description=(
@@ -173,6 +178,16 @@ def build_parser() -> argparse.ArgumentParser:
             "dashboard's A key does. No branch is checked out. Exits 0 when no pull "
             "failed, 1 when a pull failed or no origin could be read, and 2 when the "
             "config cannot be used or sets remote to false."
+        ),
+    )
+    pull.add_argument(
+        "--exclude",
+        metavar="NAME",
+        action="append",
+        default=[],
+        help=(
+            "leave out the repo with this name and its worktrees; can be given "
+            "more than once"
         ),
     )
     return parser
@@ -271,12 +286,21 @@ class JobRunner(Protocol):
         ...
 
 
-def cmd_pull(board: Board, *, run: JobRunner = run_job) -> int:
+def cmd_pull(
+    board: Board,
+    *,
+    exclude: Sequence[str] = (),
+    run: JobRunner = run_job,
+) -> int:
     """Read the origins, pull every repo that is behind and print each result.
 
     Results are printed as they finish: a success to stdout, a failure to stderr.
     Returns 0 when no pull failed, 1 when one failed or when no origin could be read,
     2 when the config sets ``remote`` to false, and 130 after Ctrl-C.
+
+    A repo named in ``exclude`` is left out with its worktrees: it is not pulled, not
+    named in the output and does not affect the exit code. Its origin is still read,
+    which fetches nothing. A name that matches no repo is noted on stderr.
 
     Nothing is read again afterwards. The cache stores the origins' tips and not the
     behind markers, so the next ``ls`` compares them with the branches pulled here.
@@ -293,6 +317,9 @@ def cmd_pull(board: Board, *, run: JobRunner = run_job) -> int:
         sys.stderr.write("cboard: interrupted, nothing was pulled\n")
         return _INTERRUPTED
 
+    rows, unmatched = _leave_out(rows, exclude)
+    for name in unmatched:
+        sys.stderr.write(f"cboard: --exclude {name}: no repo has this name\n")
     jobs = plan_pulls(rows)
     labels = {row.state.path: row.state.label for row in rows}
     width = max((len(labels[job.path]) for job in jobs), default=0)
@@ -327,6 +354,30 @@ def cmd_pull(board: Board, *, run: JobRunner = run_job) -> int:
         return _INTERRUPTED
     none_read = bool(unread) and not any(row.remote.default_answered for row in rows)
     return 1 if failed or none_read else 0
+
+
+def _leave_out(
+    rows: Sequence[Row],
+    names: Sequence[str],
+) -> tuple[list[Row], list[str]]:
+    """Return the rows outside the named families, and the names that matched none.
+
+    A worktree matches by its repo's name too, because the repo itself can be
+    outside the roots. Any match leaves out the whole family, which shares its refs.
+    """
+    families: set[Path] = set()
+    unmatched = dict.fromkeys(names)
+    for row in rows:
+        state = row.state
+        known = {state.name}
+        if state.main_git_dir is not None:
+            known.add(main_name(state.main_git_dir))
+        matched = known.intersection(names)
+        if matched:
+            families.add(state.family)
+        for name in matched:
+            unmatched.pop(name, None)
+    return [row for row in rows if row.state.family not in families], list(unmatched)
 
 
 def _say(line: str) -> None:
