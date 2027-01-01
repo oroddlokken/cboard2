@@ -75,7 +75,11 @@ dev = [
 [tool.ruff]
 line-length = 88
 # Copied in unchanged, and not formatted here.
-extend-exclude = ["scripts/compare_pages.py", "scripts/tui_compare.py"]
+extend-exclude = [
+  "scripts/compare_pages.py",
+  "scripts/tui_compare.py",
+  "tests/prose_guard.py",
+]
 
 [tool.ruff.lint]
 select = [
@@ -157,6 +161,8 @@ venvPath = "."
 venv = ".venv"
 typeCheckingMode = "strict"
 stubPath = "./typings"
+# Setting this drops pyright's default exclusions, so they are repeated here.
+exclude = ["**/node_modules", "**/__pycache__", "**/.*", "tests/prose_guard.py"] # a copy that is not edited here
 reportMissingTypeStubs = "none"   # too noisy for most projects
 reportPrivateUsage = "none"       # ruff SLF handles this
 reportUnusedFunction = "none"     # vulture handles this

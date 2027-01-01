@@ -1,0 +1,18 @@
+# What prose_guard.py reads in this repo. Its docstring describes the keys.
+exclude = [
+    # Recorded logs and history: entries already written are records.
+    "skill-reviews/*",
+    ".dogcats/*",
+    # Copied in unchanged when the project was created.
+    ".bootstrap*",
+    # Released changelog entries are history.
+    "CHANGELOG.md",
+    # Generated.
+    "*.lock",
+]
+rule = 'See "Writing prose" in AGENTS.md. A literal use is added to [[allow]] in tests/prose_guard.toml with its reason.'
+
+[[allow]]
+path = "justfile"
+line = '\bdead code\b'
+reason = "field term: dead code"

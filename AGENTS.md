@@ -59,5 +59,6 @@ and one verb for each action, repeated exactly.
 
 `tests/test_prose_verbs.py` fails on most of these words, and only in comments,
 docstrings and Markdown files; it does not read help text, printed messages or
-CHANGELOG.md. Add a literal use to its allowlist with the reason, rather than
-rewording around the test.
+CHANGELOG.md. Add a literal use to `[[allow]]` in `tests/prose_guard.toml` with
+the reason, rather than rewording around the test. `tests/prose_guard.py` is a
+copy: do not edit it.
