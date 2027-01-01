@@ -36,6 +36,11 @@ _HEAD = ("symbolic-ref", "--short", "HEAD")
 _CLEAN = ("diff", "--quiet", "HEAD")
 _HEAD_SHA = ("rev-parse", "HEAD")
 
+_REFSPECS = ("config", "--get-all", "remote.origin.fetch")
+_EVERY_BRANCH = "+refs/heads/*:refs/remotes/origin/*"
+_REBASE = ("rebase", "--fork-point", "refs/remotes/origin/main")
+_FAST_FORWARD = ("merge", "--ff-only", "refs/remotes/origin/main")
+
 BEFORE_SHA = "b" * 40
 AFTER_SHA = "a" * 40
 
@@ -57,7 +62,7 @@ class MovingHead:
         """Answer for these arguments, tracking whether the pull has run."""
         key = tuple(args)
         self.calls.append(key)
-        if key[0] == "pull":
+        if key[0] in {"pull", "rebase", "merge"}:
             self._pulled = True
             return self.answers.get(key, FAIL)
         if key == _HEAD_SHA:
@@ -117,10 +122,9 @@ def _answers(**overrides: Step) -> dict[tuple[str, ...], Step]:
         _HEAD: _out("feature/x"),
         ("checkout", "main"): OK,
         _CLEAN: OK,
-        ("pull", "--rebase", "origin", "main"): _out(
-            "Successfully rebased and updated refs/heads/main."
-        ),
-        ("pull", "--ff-only", "origin", "main"): _out("Fast-forward"),
+        _REFSPECS: _out(_EVERY_BRANCH),
+        _REBASE: _out("Successfully rebased and updated refs/heads/main."),
+        _FAST_FORWARD: _out("Fast-forward"),
         ("rev-parse", "HEAD"): _out(BEFORE_SHA),
     }
     for name, step in overrides.items():
@@ -138,7 +142,8 @@ def test_a_clean_repo_on_a_feature_branch_is_moved_and_rebased(tmp_path: Path) -
     assert outcome.message == "already up to date"
     assert git.ran("fetch", "--prune", "origin")
     assert git.ran("checkout", "main")
-    assert git.ran("pull", "--rebase", "origin", "main")
+    assert git.ran(*_REBASE)
+    assert git.ran("pull") is False
 
 
 def test_a_repo_already_on_the_default_branch_is_not_checked_out_again(
@@ -150,7 +155,8 @@ def test_a_repo_already_on_the_default_branch_is_not_checked_out_again(
 
     assert outcome.ok is True
     assert git.ran("checkout") is False
-    assert git.ran("pull", "--rebase", "origin", "main")
+    assert git.ran(*_REBASE)
+    assert git.ran("pull") is False
 
 
 def test_a_dirty_tree_pulls_fast_forward_only_and_says_so(tmp_path: Path) -> None:
@@ -159,8 +165,8 @@ def test_a_dirty_tree_pulls_fast_forward_only_and_says_so(tmp_path: Path) -> Non
     outcome = pull_default(tmp_path, runner=git)
 
     assert outcome.ok is True
-    assert git.ran("pull", "--ff-only", "origin", "main")
-    assert git.ran("pull", "--rebase") is False
+    assert git.ran(*_FAST_FORWARD)
+    assert git.ran("rebase") is False
     assert outcome.message == (
         "already up to date, fast-forward only because the working tree has"
         " uncommitted changes"
@@ -180,7 +186,7 @@ def test_a_failed_fetch_aborts_before_any_checkout(tmp_path: Path) -> None:
     assert outcome.ok is False
     assert outcome.message == "fetch failed: fatal: could not read from remote"
     assert git.ran("checkout") is False
-    assert git.ran("pull") is False
+    assert git.ran("rebase") is False
 
 
 def test_a_directory_that_is_not_a_repo_is_reported(tmp_path: Path) -> None:
@@ -206,7 +212,7 @@ def test_a_stale_origin_head_is_repaired_once(tmp_path: Path) -> None:
         _ORIGIN_HEAD: _out("origin/develop"),
         ("show-ref", "--verify", "--quiet", "refs/remotes/origin/develop"): OK,
         ("checkout", "develop"): OK,
-        ("pull", "--rebase", "origin", "develop"): _out("Fast-forward"),
+        ("rebase", "--fork-point", "refs/remotes/origin/develop"): OK,
     }
 
     def runner(_root: Path, args: Sequence[str]) -> Step:
@@ -311,14 +317,14 @@ def test_a_failed_checkout_stops_before_the_pull(tmp_path: Path) -> None:
     assert outcome.message == (
         "could not check out main: error: Your local changes would be overwritten"
     )
-    assert git.ran("pull") is False
+    assert git.ran("rebase") is False
 
 
 def test_a_failed_pull_message_contains_gits_reason(tmp_path: Path) -> None:
     git = FakeGit(
         {
             **_answers(),
-            ("pull", "--rebase", "origin", "main"): _err("fatal: refusing to merge"),
+            _REBASE: _err("fatal: refusing to merge"),
         },
     )
 
@@ -881,6 +887,72 @@ def test_a_checked_out_default_branch_is_rebased_and_counts_only_new_commits(
     assert outcome.ok is True
     assert outcome.message == "1 new commit on main"
     assert _sha(clone, "main~1") == _sha(origin, "main")
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_a_checked_out_default_branch_is_fetched_once(
+    tmp_path: Path, *, dirty: bool
+) -> None:
+    origin, clone = _cloned(tmp_path)
+    if dirty:
+        (clone / "one.txt").write_text("my edit\n", encoding="utf-8")
+    calls: list[str] = []
+
+    def runner(root: Path, args: Sequence[str]) -> Step:
+        calls.append(args[0])
+        return run_step(root, args)
+
+    outcome = pull_default(clone, default_branch="main", runner=runner)
+
+    assert outcome.ok is True
+    assert outcome.message.startswith("pulled 1 commit")
+    assert _sha(clone, "main") == _sha(origin, "main")
+    assert [name for name in calls if name in {"fetch", "pull", "remote"}] == ["fetch"]
+
+
+def test_a_clone_of_another_single_branch_still_pulls_the_default_one(
+    tmp_path: Path,
+) -> None:
+    """Its fetch leaves ``origin/main`` as it is, so only ``git pull`` has the tip."""
+    origin, clone = _cloned(tmp_path)
+    git(clone, "config", "remote.origin.fetch", "+refs/heads/fix:refs/remotes/o/fix")
+    git(origin, "branch", "fix")
+
+    outcome = pull_default(clone, default_branch="main")
+
+    assert outcome.ok is True
+    assert outcome.message == "pulled 1 commit"
+    assert _sha(clone, "main") == _sha(origin, "main")
+
+
+def test_a_commit_force_pushed_away_is_not_added_again(tmp_path: Path) -> None:
+    origin, clone = _cloned(tmp_path)
+    pull_default(clone, default_branch="main")
+    _commit(clone, "mine.txt")
+    git(origin, "reset", "-q", "--hard", "HEAD~1")
+    _commit(origin, "three.txt")
+
+    outcome = pull_default(clone, default_branch="main")
+
+    assert outcome.ok is True
+    assert _sha(clone, "main~1") == _sha(origin, "main")
+    assert not (clone / "two.txt").exists()
+
+
+def test_a_merge_in_progress_is_kept(tmp_path: Path) -> None:
+    _origin, clone = _cloned(tmp_path)
+    git(clone, "checkout", "-qb", "side")
+    _commit(clone, "side.txt")
+    git(clone, "checkout", "-q", "main")
+    git(clone, "merge", "-q", "--no-ff", "--no-commit", "-s", "ours", "side")
+    before = _sha(clone, "HEAD")
+
+    outcome = pull_default(clone, default_branch="main")
+
+    assert outcome.ok is False
+    assert outcome.message == "merge in progress, main not updated"
+    assert (clone / ".git" / "MERGE_HEAD").exists()
+    assert _sha(clone, "HEAD") == before
 
 
 def _diverged_on_one_file(tmp_path: Path) -> Path:

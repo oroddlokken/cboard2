@@ -8,6 +8,7 @@
 
 ### Changed
 
+- **A pull of a checked-out default branch fetches once instead of twice.** It now rebases or fast-forwards onto the `origin/<branch>` it has fetched, where `git pull` fetched again. A repo with a merge in progress is left alone, and the message says so (closes cboard2-l4xk).
 - **The table fits 100 columns and puts the repos that are behind first.** Active is now the first column and the commit subject the last, an empty cell means nothing to report, and review-requested pull requests have a column of their own. `A` shows each repo's progress in the Remote column. The result, with the reason for each failure, stays above the table until `escape`, instead of one notification per repo (closes cboard2-qwln).
 - **`A` also updates a checked-out branch that is behind its origin.** It is only ever fast-forwarded: uncommitted changes stay, and a repo with an operation in progress keeps its checkout (closes cboard2-62cl).
 - **A branch that has diverged from origin says `diverged` instead of `behind`.** `A` and `cboard pull` leave it alone, so it no longer fails on every run. A checked-out default branch without uncommitted changes is still rebased (closes cboard2-21jc).

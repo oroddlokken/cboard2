@@ -21,7 +21,7 @@ every visible repo. A checked-out branch other than the default is updated with
 ``git merge --ff-only``, never a rebase, and not at all while an operation is in
 progress.
 
-A fetch waits at most :data:`FETCH_TIMEOUT`. The checkout, the pull, the merge and
+A fetch waits at most :data:`FETCH_TIMEOUT`. The checkout, the rebase, the merge and
 the repair of ``origin/HEAD``, which asks the origin, wait at most
 :data:`PULL_TIMEOUT` each. The other calls read the local repo and answer in
 milliseconds. Callers pass ``on_step`` to be told which step is running.
@@ -577,12 +577,17 @@ def _pull(
     runner: StepRunner,
     on_step: StepReport,
 ) -> Outcome:
-    """Pull ``branch``, rebasing only when the working tree is clean.
+    """Bring ``branch`` up to what was fetched, rebasing only a clean working tree.
 
     A rebase needs a clean working tree; a fast-forward does not, and fails only
     when the branch has commits of its own or the incoming commits touch a file that
-    has uncommitted changes. So a dirty working tree gets the weaker pull and keeps
+    has uncommitted changes. So a dirty working tree gets the weaker update and keeps
     its changes, rather than the pull refusing to run at all.
+
+    ``git pull`` would fetch a second time, so it only runs where the fetch does not
+    update ``origin/<branch>``, as in a clone of another single branch.
+    ``--fork-point`` is what ``git pull --rebase`` uses: commits that were removed
+    from the origin by a force-push are not added again.
 
     A rebase that stops partway is aborted, so the branch is back at the commit it
     was on. One that was in progress before the pull is the user's, and is kept.
@@ -590,14 +595,17 @@ def _pull(
     before = _head_sha(root, runner)
     # Not `git status`: it also lists untracked files, which do not stop a rebase.
     clean = runner(root, ("diff", "--quiet", "HEAD")).ok
-    how = "--rebase" if clean else "--ff-only"
-    was_rebasing = _is_rebasing(root, runner)
+    operation = _operation(root, runner)
+    if operation == "merge":
+        # `git pull` refuses this too, but `git rebase` would drop the merge.
+        message = f"merge in progress, {branch} not updated"
+        return Outcome(ok=False, message=message, branch=branch)
     on_step(f"pulling {branch}")
-    step = runner(root, ("pull", how, ORIGIN, branch))
+    step = runner(root, _pull_args(root, branch, runner, clean=clean))
 
     if not step.ok:
         message = f"pull failed: {_complaint(step)}"
-        if not was_rebasing and _is_rebasing(root, runner):
+        if operation != "rebase" and _operation(root, runner) == "rebase":
             message = f"{message}, {_abort_rebase(root, runner)}"
         return Outcome(ok=False, message=message, branch=branch)
 
@@ -609,10 +617,29 @@ def _pull(
     )
 
 
-def _is_rebasing(root: Path, runner: StepRunner) -> bool:
-    """Return True when a rebase is in progress in this working tree."""
+def _pull_args(
+    root: Path, branch: str, runner: StepRunner, *, clean: bool
+) -> tuple[str, ...]:
+    """Return the git arguments that bring the checked-out ``branch`` up to date."""
+    tracking = f"refs/remotes/{ORIGIN}/{branch}"
+    refspecs = runner(root, ("config", "--get-all", f"remote.{ORIGIN}.fetch"))
+    fetched = {
+        f"refs/heads/*:refs/remotes/{ORIGIN}/*",
+        f"refs/heads/{branch}:{tracking}",
+    }
+    if fetched.isdisjoint(
+        line.removeprefix("+") for line in refspecs.out.splitlines()
+    ) or not _has_ref(root, tracking, runner):
+        return ("pull", "--rebase" if clean else "--ff-only", ORIGIN, branch)
+    if clean:
+        return ("rebase", "--fork-point", tracking)
+    return ("merge", "--ff-only", tracking)
+
+
+def _operation(root: Path, runner: StepRunner) -> str:
+    """Return the operation in progress in this working tree."""
     located = runner(root, ("rev-parse", "--absolute-git-dir"))
-    return located.ok and read_operation(Path(located.out.strip())) == "rebase"
+    return read_operation(Path(located.out.strip())) if located.ok else NO_OPERATION
 
 
 def _abort_rebase(root: Path, runner: StepRunner) -> str:
