@@ -78,7 +78,6 @@ line-length = 88
 extend-exclude = [
   "scripts/compare_pages.py",
   "scripts/tui_compare.py",
-  "tests/prose_guard.py",
 ]
 
 [tool.ruff.lint]
@@ -155,6 +154,8 @@ ignore = [
 # demo.py stands in for functions cboard2 calls, so its signatures have
 # arguments it does not use.
 "demo.py" = ["ARG001", "ARG002"]
+# A copy that is not edited here. It runs git, found on PATH.
+"tests/prose_guard.py" = ["S603", "S607"]
 
 [tool.pyright]
 venvPath = "."
@@ -162,7 +163,7 @@ venv = ".venv"
 typeCheckingMode = "strict"
 stubPath = "./typings"
 # Setting this drops pyright's default exclusions, so they are repeated here.
-exclude = ["**/node_modules", "**/__pycache__", "**/.*", "tests/prose_guard.py"] # a copy that is not edited here
+exclude = ["**/node_modules", "**/__pycache__", "**/.*"]
 reportMissingTypeStubs = "none"   # too noisy for most projects
 reportPrivateUsage = "none"       # ruff SLF handles this
 reportUnusedFunction = "none"     # vulture handles this
