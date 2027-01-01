@@ -2941,8 +2941,12 @@ async def test_the_escape_hint_is_in_view_with_many_failures(
         await pilot.press("A")
         while app._pulling:  # noqa: SLF001
             await pilot.pause(0.02)
-        await pilot.pause()
         box = app.query_one("#summary-box")
+        # The box has no scroll range until the failures have been laid out.
+        for _ in range(250):
+            if box.max_scroll_y > 0:
+                break
+            await pilot.pause(0.02)
 
         assert _summary(app).splitlines()[0] == "20 failed · esc dismisses"
         assert box.scroll_y == 0
