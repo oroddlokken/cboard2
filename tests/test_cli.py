@@ -973,21 +973,21 @@ def test_pull_reports_an_exception_as_a_failed_pull(
     assert "one  failed: pull could not run: boom" in capsys.readouterr().err
 
 
-def test_pull_runs_four_repos_at_once_and_one_per_family(
+def test_pull_runs_eight_repos_at_once_and_one_per_family(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The first four slots go to four families, though one family has three jobs."""
+    """The first eight slots go to eight families, though one family has three jobs."""
     main = _pull_row("main")
     trees = [
         _pull_row(name, main_git_dir=main.state.family, checkout=name)
         for name in ("t0", "t1")
     ]
-    others = [_pull_row(f"r{n}") for n in range(5)]
+    others = [_pull_row(f"r{n}") for n in range(9)]
     lock = threading.Lock()
     active: Counter[Path] = Counter()
     most: list[int] = []
-    # Passes only when four jobs run at once, and breaks after 5 s otherwise.
-    first_four = threading.Barrier(4)
+    # Passes only when eight jobs run at once, and breaks after 5 s otherwise.
+    first_eight = threading.Barrier(8)
     started: list[PullJob] = []
 
     def run(job: PullJob) -> Outcome:
@@ -996,9 +996,9 @@ def test_pull_runs_four_repos_at_once_and_one_per_family(
             most.append(active.total())
             assert active[job.family] == 1
             started.append(job)
-            early = len(started) <= 4
+            early = len(started) <= 8
         if early:
-            first_four.wait(timeout=5)
+            first_eight.wait(timeout=5)
         time.sleep(0.01)
         with lock:
             active[job.family] -= 1
@@ -1006,32 +1006,32 @@ def test_pull_runs_four_repos_at_once_and_one_per_family(
 
     assert cmd_pull(_PullBoard([main, *trees, *others]), run=run) == 0
 
-    assert max(most) == 4
-    assert len(started) == 8
-    assert capsys.readouterr().out.endswith("8 pulled\n")
+    assert max(most) == 8
+    assert len(started) == 12
+    assert capsys.readouterr().out.endswith("12 pulled\n")
 
 
 def test_ctrl_c_finishes_the_running_pulls_and_starts_no_other(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     before = signal.getsignal(signal.SIGINT)
-    first_four = threading.Barrier(4)
+    first_eight = threading.Barrier(8)
     interrupted = threading.Event()
 
     def run(job: PullJob) -> Outcome:
-        if first_four.wait(timeout=5) == 0:
+        if first_eight.wait(timeout=5) == 0:
             os.kill(os.getpid(), signal.SIGINT)
             time.sleep(0.2)
             interrupted.set()
         interrupted.wait(timeout=5)
         return _succeed(job)
 
-    rows = [_pull_row(f"r{n}") for n in range(6)]
+    rows = [_pull_row(f"r{n}") for n in range(10)]
 
     assert cmd_pull(_PullBoard(rows), run=run) == 130
 
     printed = capsys.readouterr()
-    assert printed.out.endswith("4 pulled\n")
+    assert printed.out.endswith("8 pulled\n")
     assert printed.err == "cboard: interrupted, 2 not started\n"
     assert signal.getsignal(signal.SIGINT) is before
 

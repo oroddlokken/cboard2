@@ -37,6 +37,7 @@ from cboard2.activity import branches
 from cboard2.board import group_families
 from cboard2.config import ConfigError, config_path
 from cboard2.configwrite import toggled, write_dormant
+from cboard2.constants import PULL_MAX_WORKERS
 from cboard2.discovery import main_name
 from cboard2.gitstate import NO_OPERATION
 from cboard2.pull import Outcome, PullJob, plan_pulls, pull_default, run_job
@@ -100,13 +101,6 @@ _TABLE_EDGES = 2
 
 _TINT_SHARES = (0.16, 0.11)
 """How much of the theme's warning color the behind-first rows get, even and odd."""
-
-_PULL_LIMIT = 4
-"""Pulls allowed in flight at once.
-
-Each one runs a git process for up to :data:`cboard2.pull.PULL_TIMEOUT`, so an
-unbounded burst would run one subprocess per repo the user pressed ``P`` on.
-"""
 
 _DETAIL_FILE_LIMIT = 40
 _DETAIL_ENTRY_LIMIT = 15
@@ -1224,7 +1218,7 @@ class CboardApp(App[None]):
             self.notify(f"{row.state.name} is already being pulled")
             return
 
-        if len(self._pulls_running) >= _PULL_LIMIT:
+        if len(self._pulls_running) >= PULL_MAX_WORKERS:
             self.notify(
                 f"{row.state.name} is queued behind {len(self._pulls_running)} pulls"
             )
@@ -1352,14 +1346,14 @@ class CboardApp(App[None]):
             self.call_from_thread(self.pulled, job.path, outcome)
 
     def start_pulls(self) -> None:
-        """Start queued pulls up to :data:`_PULL_LIMIT`, and render their status.
+        """Start queued pulls up to :data:`PULL_MAX_WORKERS`, and render their status.
 
         A job waits while another one of its family runs, because both write the same
         refs. The count needs no lock: every caller runs on the UI thread, either as
         a key action or as the callback a finished worker marshals back.
         """
         waiting: deque[tuple[PullJob, bool]] = deque()
-        while self._pull_queue and len(self._pulls_running) < _PULL_LIMIT:
+        while self._pull_queue and len(self._pulls_running) < PULL_MAX_WORKERS:
             job, move = self._pull_queue.popleft()
             if job.family in self._pulls_running.values():
                 waiting.append((job, move))

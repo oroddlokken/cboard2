@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from cboard2.board import Board
 from cboard2.config import ConfigError, load_config
+from cboard2.constants import PULL_MAX_WORKERS
 from cboard2.duration import parse_duration
 from cboard2.pull import Outcome, plan_pulls, run_job
 from cboard2.remote import PR_SEARCH_LIMIT, worst_checks
@@ -51,9 +52,6 @@ _TRUNCATED_NOTE = (
     "some pull requests are missing."
 )
 """Printed under the table when a search dropped results."""
-
-_PULL_LIMIT = 4
-"""Repos pulled at once."""
 
 _UNREAD_NAMES = 5
 """Repos named when their origins could not be read; the rest are counted."""
@@ -374,7 +372,7 @@ def _run_jobs(
 ) -> int:
     """Run the jobs, calling ``report`` as each finishes, and return how many ran.
 
-    At most :data:`_PULL_LIMIT` run at once and never two of one family. A job is
+    At most :data:`PULL_MAX_WORKERS` run at once and never two of one family. A job is
     given to the pool only when it can start, so one waiting for its family leaves
     the worker to another repo.
 
@@ -387,7 +385,7 @@ def _run_jobs(
     stopped = threading.Event()
     previous = signal.signal(signal.SIGINT, lambda _signum, _frame: stopped.set())
     try:
-        with ThreadPoolExecutor(max_workers=_PULL_LIMIT) as pool:
+        with ThreadPoolExecutor(max_workers=PULL_MAX_WORKERS) as pool:
             while running or (queue and not stopped.is_set()):
                 if not stopped.is_set():
                     _start_jobs(queue, running, pool, run)
@@ -409,7 +407,7 @@ def _start_jobs(
     """Move jobs from ``queue`` to ``running`` while a worker and a family are free."""
     busy = {job.family for job in running.values()}
     for job in list(queue):
-        if len(running) >= _PULL_LIMIT:
+        if len(running) >= PULL_MAX_WORKERS:
             return
         if job.family in busy:
             continue

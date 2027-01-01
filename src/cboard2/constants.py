@@ -13,6 +13,13 @@ ACTIVITY_MAX_WORKERS = 16
 GITSTATE_MAX_WORKERS = 16
 """Repos polled at once by :class:`cboard2.gitstate.Poller`."""
 
+PULL_MAX_WORKERS = 8
+"""Repos pulled at once, by ``cboard pull`` and by the dashboard.
+
+Each runs a git process for up to :data:`cboard2.pull.PULL_TIMEOUT`. Eight connections
+to github.com at once took 1.9 s, the same as one.
+"""
+
 REMOTE_MAX_WORKERS = 16
 """Git and gh calls in flight per pool in :class:`cboard2.remote.RemoteReader`.
 

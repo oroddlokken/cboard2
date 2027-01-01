@@ -58,7 +58,7 @@ work still sorts you to the top of the repos that are not behind.
 | `t` | Window: all, 1h, 1d, 7d, 30d |
 | `D` | Toggle the selected repo dormant, and write that to the config file |
 | `P` | Check out the default branch and pull it. With another branch checked out, it asks first, and a second `P` goes ahead |
-| `A` | Pull every visible repo that is behind, four at a time: its default branch, and its checked-out branch by fast-forward only. Every repo keeps the branch it has checked out. A checked-out branch is left alone while a merge, rebase or similar is in progress |
+| `A` | Pull every visible repo that is behind, eight at a time: its default branch, and its checked-out branch by fast-forward only. Every repo keeps the branch it has checked out. A checked-out branch is left alone while a merge, rebase or similar is in progress |
 | `escape` | Cancel the question `P` asked, or dismiss the result of a pull |
 | `r` `R` | Search the roots again, poll now and sort the rows again; `R` also ignores the dormant interval and runs a remote read when `remote` is on. The 2-second poll updates the cells but keeps the row order until a repo is added to or removed from the visible rows |
 | `q` | Quit |

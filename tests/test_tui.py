@@ -2307,18 +2307,18 @@ async def test_pulls_past_the_cap_wait_their_turn(
 
     async with app.run_test() as pilot:
         await _settle(app)
-        app.apply_rows([_row(f"repo{index}", remote=BEHIND) for index in range(6)])
+        app.apply_rows([_row(f"repo{index}", remote=BEHIND) for index in range(10)])
         await pilot.pause()
 
-        for _ in range(6):
+        for _ in range(10):
             await pilot.press("P")
             await pilot.press("down")
-        for _ in range(4):
+        for _ in range(8):
             assert await _wait_for_a_pull(started)
 
         await pilot.pause()
-        assert peak == 4
-        assert len(runs) == 4
+        assert peak == 8
+        assert len(runs) == 8
 
         release.set()
         for _ in range(2):
@@ -2328,8 +2328,8 @@ async def test_pulls_past_the_cap_wait_their_turn(
 
         assert app._pulling == set()  # noqa: SLF001
 
-    assert peak == 4
-    assert len(runs) == 6
+    assert peak == 8
+    assert len(runs) == 10
 
 
 def test_the_pr_cell_reads_the_checks_state_once_per_row(
