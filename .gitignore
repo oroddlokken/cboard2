@@ -16,3 +16,4 @@ scratch
 .dogcats/.issues.lock
 src/cboard2/_version.py
 .claude-cache/
+CLAUDE.local.md
