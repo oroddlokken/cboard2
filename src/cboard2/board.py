@@ -227,7 +227,13 @@ class Board:
             return True
         return (moment - self._scanned_at) >= RESCAN_INTERVAL
 
-    def read_remote(self, *, force: bool = False, now: float | None = None) -> bool:
+    def read_remote(
+        self,
+        *,
+        force: bool = False,
+        now: float | None = None,
+        probe_timeout: float | None = None,
+    ) -> bool:
         """Bring the remote state up to date, and report whether a read ran or loaded.
 
         Kept out of :meth:`refresh` because a remote read takes seconds and a poll a
@@ -240,6 +246,8 @@ class Board:
         worker alongside its first poll, and with an empty list the worker would wait
         out its whole remote interval before trying again.
 
+        ``probe_timeout`` is passed to :meth:`RemoteReader.read`.
+
         Returns False without doing anything when the config sets ``remote`` to
         false, also with ``force``.
         """
@@ -249,7 +257,10 @@ class Board:
         if not self._repos:
             self._scan(moment, stored=self._scanned_at is None)
         primed = self._remote.prime(self._repos)
-        return self._remote.read(self._repos, moment, force=force) or primed
+        read = self._remote.read(
+            self._repos, moment, force=force, probe_timeout=probe_timeout
+        )
+        return read or primed
 
     @property
     def remote_read_at(self) -> float | None:

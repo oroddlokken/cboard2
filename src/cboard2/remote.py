@@ -81,8 +81,8 @@ LS_REMOTE_TIMEOUT = 15.0
 """Seconds before an ls-remote is killed.
 
 Longer than the 5s cap on a local git call, because this one waits on a host
-and an ssh handshake before git says anything. The read stops waiting for it
-earlier, at :data:`PROBE_TIMEOUT`.
+and an ssh handshake before git says anything. The dashboard's read stops waiting for
+it earlier, at :data:`PROBE_TIMEOUT`.
 """
 
 DEFAULT_REMOTE_INTERVAL = 300.0
@@ -93,7 +93,7 @@ faster than this buys nothing.
 """
 
 PROBE_TIMEOUT = 5.0
-"""Seconds a batch of ls-remote probes gets before the stragglers are dropped.
+"""Default seconds a batch of ls-remote probes gets before stragglers are dropped.
 
 One unreachable origin would otherwise block the batch for the full
 :data:`LS_REMOTE_TIMEOUT`, and its repo reads unknown either way.
@@ -291,6 +291,12 @@ class RemoteState:
     default_branch: str | None = None
     default_sha: str | None = None
     default_answered: bool = False
+    unread_reason: str | None = None
+    """Why an origin outside github.com did not answer, or None when it did.
+
+    None for a github.com origin too, and for a state built from the stored read.
+    """
+
     prs: tuple[PullRequest, ...] = ()
     prs_answered: bool = False
     review_prs: tuple[PullRequest, ...] = ()
@@ -447,8 +453,43 @@ def run_gh(args: Sequence[str]) -> str | None:
     return result.stdout.strip() or None
 
 
-def run_ls_remote(root: Path, args: Sequence[str]) -> str | None:
-    """Run one git call that connects to a remote; return stdout, or None on failure.
+class LsRemoteError(Exception):
+    """An origin did not answer. The message is the reason, without credentials."""
+
+
+_USERINFO = re.compile(r"(\w+://)[^/\s']*@")
+"""The user and password in a URL that git repeats in an error."""
+
+
+def ls_remote_complaint(err: str) -> str:
+    """Return the line of git's stderr that says why an origin did not answer.
+
+    Over ssh, git's own ``fatal:`` line says only that it could not read from the
+    remote. The reason is the last line ssh or the server printed before it.
+    """
+    before = ""
+    for raw in err.splitlines():
+        line = _USERINFO.sub(r"\1", raw.removeprefix("remote:").strip())
+        if line.startswith("fatal: "):
+            reason = line.removeprefix("fatal: ")
+            if before and reason.startswith("Could not read from remote repository"):
+                return before
+            return reason
+        # A server can print a ruler of "=" around its message.
+        if any(char.isalnum() for char in line):
+            before = line
+    return before or "git gave no reason"
+
+
+def _timed_out(seconds: float) -> str:
+    """Return the reason for an origin that did not answer within ``seconds``."""
+    return f"timed out after {seconds:g}s"
+
+
+def run_ls_remote(root: Path, args: Sequence[str]) -> str:
+    """Run one git call that connects to a remote and return stdout.
+
+    Raises :class:`LsRemoteError` with the reason when the call fails.
 
     The environment makes every credential prompt fail rather than wait: a
     worker blocked on a passphrase keeps the read running until its timeout.
@@ -468,10 +509,13 @@ def run_ls_remote(root: Path, args: Sequence[str]) -> str | None:
             check=False,
             env=env,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except subprocess.TimeoutExpired as exc:
+        raise LsRemoteError(_timed_out(LS_REMOTE_TIMEOUT)) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        msg = f"git could not run: {exc}"
+        raise LsRemoteError(msg) from exc
     if result.returncode != 0:
-        return None
+        raise LsRemoteError(ls_remote_complaint(result.stderr))
     return result.stdout
 
 
@@ -1239,6 +1283,7 @@ class RemoteReader:
         now: float,
         *,
         force: bool = False,
+        probe_timeout: float | None = None,
     ) -> bool:
         """Ask every origin about its branches, and report whether the call ran.
 
@@ -1254,6 +1299,9 @@ class RemoteReader:
 
         The answers are then passed to the ``save`` callable, whose failure is
         ignored.
+
+        ``probe_timeout`` is the seconds the ls-remote probes get together,
+        :data:`PROBE_TIMEOUT` when it is None.
         """
         if not (force or self.due(now)):
             return False
@@ -1276,9 +1324,15 @@ class RemoteReader:
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             query_at = pool.submit(self._defaults, slugs, wanted, asked)
-            probe_at = pool.submit(self._probe, repos, origins, wanted)
+            probe_at = pool.submit(
+                self._probe,
+                repos,
+                origins,
+                wanted,
+                PROBE_TIMEOUT if probe_timeout is None else probe_timeout,
+            )
             defaults, tips, states, merged = query_at.result()
-            probed, probed_tips = probe_at.result()
+            probed, probed_tips, reasons = probe_at.result()
         defaults.update(probed)
         tips.update(probed_tips)
         prs = None if prs is None else with_checks(prs, states)
@@ -1296,6 +1350,7 @@ class RemoteReader:
             review_truncated=review_truncated,
             checkouts=checkouts,
             targets=targets,
+            reasons=reasons,
         )
         self._read_at = now
         self._fold(self._apply(self._covered(repos), lines, checkouts))
@@ -1325,6 +1380,7 @@ class RemoteReader:
         review_truncated: bool,
         checkouts: Mapping[Path, str],
         targets: Mapping[Path, str],
+        reasons: Mapping[str, str] = MappingProxyType({}),
     ) -> None:
         """Replace every state from one set of answers, network or cached."""
         self._states = {
@@ -1339,6 +1395,7 @@ class RemoteReader:
                 review_truncated=review_truncated,
                 branch=checkouts.get(repo.path),
                 target=targets.get(repo.path),
+                reasons=reasons,
             )
             for repo in repos
         }
@@ -1521,6 +1578,7 @@ class RemoteReader:
         review_truncated: bool,
         branch: str | None,
         target: str | None,
+        reasons: Mapping[str, str],
     ) -> RemoteState:
         """Assemble one repo's network facts. Both behind markers are left to later.
 
@@ -1547,6 +1605,7 @@ class RemoteReader:
             default_branch=default_branch,
             default_sha=sha,
             default_answered=answered,
+            unread_reason=None if answered else reasons.get(key),
             prs=() if slug is None or prs is None else prs.get(slug, ()),
             prs_answered=slug is None or prs is not None,
             review_prs=() if slug is None or review is None else review.get(slug, ()),
@@ -1670,15 +1729,16 @@ class RemoteReader:
         repos: Sequence[Repo],
         origins: Mapping[Path, str],
         wanted: Mapping[str, Sequence[str]],
-    ) -> tuple[dict[str, tuple[str, str]], dict[str, dict[str, str]]]:
+        timeout: float,
+    ) -> tuple[dict[str, tuple[str, str]], dict[str, dict[str, str]], dict[str, str]]:
         """Ask the origins GitHub cannot answer about HEAD and the named branches.
 
         Keyed by URL rather than by path. A URL never collides with the
         ``owner/name`` the GraphQL answers are keyed by, so the two are merged. One
         call asks both questions, because a second would be a second ssh handshake.
 
-        The batch is capped at :data:`PROBE_TIMEOUT`; an origin that has not answered
-        by then reads unknown.
+        The batch is capped at ``timeout`` seconds; an origin that has not answered by
+        then reads unknown. The last mapping has the reason for each one that does.
         """
         elsewhere = [
             repo
@@ -1686,25 +1746,34 @@ class RemoteReader:
             if (url := origins.get(repo.path)) is not None and parse_slug(url) is None
         ]
 
-        def probe(repo: Repo) -> tuple[str, tuple[str, str] | None, dict[str, str]]:
+        reasons = {origins[repo.path]: _timed_out(timeout) for repo in elsewhere}
+
+        def probe(repo: Repo) -> tuple[str, str | None, str | None]:
             url = origins[repo.path]
             args = (
                 *_LS_REMOTE_ARGS,
                 *(f"refs/heads/{name}" for name in wanted.get(url, ())),
             )
-            out = self._ls_remote(repo.path, args)
-            if out is None:
-                return url, None, {}
-            return url, parse_symref(out), parse_ref_shas(out)
+            try:
+                return url, self._ls_remote(repo.path, args), None
+            except LsRemoteError as exc:
+                return url, None, str(exc)
 
         defaults: dict[str, tuple[str, str]] = {}
         tips: dict[str, dict[str, str]] = {}
-        for url, default, found in self._within(probe, elsewhere, PROBE_TIMEOUT):
-            if default is not None:
+        for url, out, reason in self._within(probe, elsewhere, timeout):
+            if out is None:
+                reasons[url] = reason or "git gave no reason"
+                continue
+            default = parse_symref(out)
+            if default is None:
+                reasons[url] = "it names no default branch"
+            else:
                 defaults[url] = default
+            found = parse_ref_shas(out)
             if found:
                 tips[url] = found
-        return defaults, tips
+        return defaults, tips, reasons
 
     def _local_refs(
         self,

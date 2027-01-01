@@ -33,7 +33,14 @@ from cboard2.cli import (
 from cboard2.config import Config
 from cboard2.gitstate import RepoState
 from cboard2.pull import Outcome, PullJob
-from cboard2.remote import PR_SEARCH_LIMIT, PullRequest, RemoteReader, RemoteState
+from cboard2.remote import (
+    LS_REMOTE_TIMEOUT,
+    PR_SEARCH_LIMIT,
+    PROBE_TIMEOUT,
+    PullRequest,
+    RemoteReader,
+    RemoteState,
+)
 from cboard2.remotecache import load as load_cache
 from cboard2.remotecache import save as save_cache
 
@@ -832,10 +839,18 @@ class _PullBoard(Board):
         super().__init__(_board(Path("/nowhere"), remote=remote).config)
         self.rows = rows
         self.forced: list[bool] = []
+        self.probe_timeouts: list[float | None] = []
 
-    def read_remote(self, *, force: bool = False, now: float | None = None) -> bool:
+    def read_remote(
+        self,
+        *,
+        force: bool = False,
+        now: float | None = None,
+        probe_timeout: float | None = None,
+    ) -> bool:
         del now
         self.forced.append(force)
+        self.probe_timeouts.append(probe_timeout)
         return True
 
     def refresh(
@@ -858,6 +873,7 @@ def _pull_row(
     origin: str | None = "git@example.invalid:o/r.git",
     main_git_dir: Path | None = None,
     checkout: str | None = None,
+    unread_reason: str | None = None,
 ) -> Row:
     """Build a row behind on its default branch, or on ``checkout`` when it is set."""
     state = RepoState(
@@ -873,6 +889,7 @@ def _pull_row(
         origin=origin,
         default_branch="main" if answered else None,
         default_answered=answered,
+        unread_reason=unread_reason,
         behind_default=behind and checkout is None,
         branch=checkout,
         branch_remote=checkout,
@@ -937,6 +954,34 @@ def test_pull_names_the_origins_it_could_not_read(
     printed = capsys.readouterr()
     assert printed.out == "Nothing to pull from the origins that were read\n"
     assert printed.err == "1 origin could not be read: gone\n"
+
+
+def test_pull_prints_why_an_origin_could_not_be_read(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rows = [
+        _pull_row("current", behind=False),
+        _pull_row(
+            "slow", behind=False, answered=False, unread_reason="timed out after 15s"
+        ),
+        _pull_row("unexplained", behind=False, answered=False),
+    ]
+
+    assert cmd_pull(_PullBoard(rows), run=_succeed) == 0
+
+    err = capsys.readouterr().err
+    assert err == (
+        "2 origins could not be read: slow (timed out after 15s), unexplained\n"
+    )
+
+
+def test_pull_waits_longer_for_the_probes_than_the_dashboard() -> None:
+    board = _PullBoard([_pull_row("current", behind=False)])
+
+    assert cmd_pull(board, run=_succeed) == 0
+
+    assert board.probe_timeouts == [LS_REMOTE_TIMEOUT]
+    assert LS_REMOTE_TIMEOUT > PROBE_TIMEOUT
 
 
 def test_pull_exits_one_when_no_origin_could_be_read(

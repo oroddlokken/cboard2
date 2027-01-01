@@ -6,9 +6,11 @@
 
 - **`cboard pull` pulls every repo that is behind its origin, without opening the dashboard.** It reads the origins now, does what `A` does and prints one line per repo as it finishes. It exits 1 when a pull failed or no origin could be read (closes cboard2-546c).
 - **`cboard pull --exclude NAME` leaves out a repo and its worktrees.** Use it when another script updates that repo at the same time. It can be given more than once, and a name that matches no repo prints a note without changing the exit code (closes cboard2-tgic).
+- **`cboard pull` says why an origin could not be read.** The reason is in parentheses after the repo's name, such as `widgets (timed out after 15s)` or git's own error, without the credentials in a URL. An origin on GitHub is still only named (closes cboard2-snc7).
 
 ### Changed
 
+- **`cboard pull` waits up to 15 seconds for origins that are not on GitHub.** It reported an origin as unread after 5, which a slow GitLab server can need. The dashboard still waits 5 (closes cboard2-2ix1).
 - **A pull of a checked-out default branch fetches once instead of twice.** It now rebases or fast-forwards onto the `origin/<branch>` it has fetched, where `git pull` fetched again. A repo with a merge in progress is left alone, and the message says so (closes cboard2-l4xk).
 - **`P`, `A` and `cboard pull` update eight repos at once instead of four** (closes cboard2-wb4l).
 - **Pulls share one SSH connection per host.** Connecting to github.com took over a second for each fetch. The connection is closed when cboard exits, and your own `GIT_SSH_COMMAND`, `core.sshCommand` or `ControlPath` is used instead where there is one (closes cboard2-37oq).

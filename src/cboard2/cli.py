@@ -26,7 +26,7 @@ from cboard2.constants import PULL_MAX_WORKERS
 from cboard2.discovery import main_name
 from cboard2.duration import parse_duration
 from cboard2.pull import Outcome, plan_pulls, run_job
-from cboard2.remote import PR_SEARCH_LIMIT, worst_checks
+from cboard2.remote import LS_REMOTE_TIMEOUT, PR_SEARCH_LIMIT, worst_checks
 from cboard2.rowtext import (
     ahead_behind_text,
     branch_text,
@@ -311,7 +311,8 @@ def cmd_pull(
     if sys.stderr.isatty():
         sys.stderr.write("Reading the origins…\n")
     try:
-        board.read_remote(force=True)
+        # Longer than the dashboard waits: this read is not repeated.
+        board.read_remote(force=True, probe_timeout=LS_REMOTE_TIMEOUT)
         rows = board.refresh()
     except KeyboardInterrupt:
         sys.stderr.write("cboard: interrupted, nothing was pulled\n")
@@ -398,7 +399,7 @@ def _diverged(rows: Sequence[Row]) -> list[str]:
 
 
 def _unread(rows: Sequence[Row]) -> list[str]:
-    """Return the name of each repo whose origin did not answer the remote read.
+    """Return each repo whose origin did not answer, with the reason where known.
 
     A repo with no origin is left out, and a repo and its worktrees, which share an
     origin, are named once.
@@ -406,7 +407,9 @@ def _unread(rows: Sequence[Row]) -> list[str]:
     names: dict[Path, str] = {}
     for row in rows:
         if row.remote.origin is not None and not row.remote.default_answered:
-            names.setdefault(row.state.family, row.state.name)
+            reason = row.remote.unread_reason
+            detail = f" ({reason})" if reason else ""
+            names.setdefault(row.state.family, f"{row.state.name}{detail}")
     return list(names.values())
 
 

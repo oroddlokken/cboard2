@@ -27,6 +27,7 @@ from cboard2.remote import (
     PR_SEARCH_LIMIT,
     UNKNOWN,
     Cached,
+    LsRemoteError,
     PullRequest,
     RemoteReader,
     RemoteState,
@@ -34,6 +35,7 @@ from cboard2.remote import (
     build_query,
     checks_mark,
     github_slugs,
+    ls_remote_complaint,
     origin_key,
     parse_branch_tips,
     parse_defaults,
@@ -47,6 +49,7 @@ from cboard2.remote import (
     parse_worktrees,
     ref_mark,
     run_gh,
+    run_ls_remote,
     target_branch,
     worst_checks,
 )
@@ -1942,6 +1945,120 @@ def test_a_probe_past_the_timeout_does_not_block_the_batch(
     assert elapsed < 2.0
     assert reader.cached(quick.path).default_branch == "trunk"
     assert reader.cached(slow.path).default_answered is False
+    assert reader.cached(slow.path).unread_reason == "timed out after 0.2s"
+    assert reader.cached(quick.path).unread_reason is None
+
+
+def test_a_longer_probe_timeout_replaces_the_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _repo(tmp_path, "slow")
+    git = FakeGit({repo.path: {"remote": "git@git.example.com:acme/slow.git\n"}})
+
+    def probe(_root: Path, _args: Sequence[str]) -> str:
+        time.sleep(0.2)
+        return SYMREF
+
+    monkeypatch.setattr("cboard2.remote.PROBE_TIMEOUT", 0.01)
+    reader = RemoteReader(
+        runner=git, ls_remote=probe, gh=FakeGh(graphql=None, prs=None)
+    )
+
+    reader.read([repo], NOW, force=True)
+    assert reader.cached(repo.path).default_answered is False
+
+    reader.read([repo], NOW, force=True, probe_timeout=10.0)
+    assert reader.cached(repo.path).default_answered is True
+    assert reader.cached(repo.path).unread_reason is None
+
+
+def test_a_failed_probe_keeps_its_reason_through_a_local_refresh(
+    tmp_path: Path,
+) -> None:
+    denied = "Permission denied (publickey)."
+    repo = _repo(tmp_path, "gone")
+    git = FakeGit({repo.path: {"remote": "git@git.example.com:acme/gone.git\n"}})
+
+    def probe(_root: Path, _args: Sequence[str]) -> str:
+        raise LsRemoteError(denied)
+
+    reader = RemoteReader(
+        runner=git, ls_remote=probe, gh=FakeGh(graphql=None, prs=None)
+    )
+
+    reader.read([repo], NOW)
+    reader.refresh_local([repo])
+
+    state = reader.cached(repo.path)
+    assert state.default_answered is False
+    assert state.unread_reason == denied
+
+
+@pytest.mark.parametrize(
+    ("err", "reason"),
+    [
+        (
+            (
+                "git@git.example.com: Permission denied (publickey).\n"
+                "fatal: Could not read from remote repository.\n\n"
+                "Please make sure you have the correct access rights\n"
+                "and the repository exists.\n"
+            ),
+            "git@git.example.com: Permission denied (publickey).",
+        ),
+        (
+            (
+                "remote: \nremote: ======\nremote: ERROR: No such project.\n"
+                "remote: ======\nremote: \n"
+                "fatal: Could not read from remote repository.\n"
+            ),
+            "ERROR: No such project.",
+        ),
+        (
+            (
+                "fatal: unable to access 'https://me:s3cret@git.example.com/a/b.git/': "
+                "Could not resolve host: git.example.com\n"
+            ),
+            (
+                "unable to access 'https://git.example.com/a/b.git/': "
+                "Could not resolve host: git.example.com"
+            ),
+        ),
+        (
+            (
+                "remote: HTTP Basic: Access denied\n"
+                "fatal: Authentication failed for 'https://tok@en@git.example.com/a/'\n"
+            ),
+            "Authentication failed for 'https://git.example.com/a/'",
+        ),
+        (
+            "fatal: Could not read from remote repository.\n",
+            "Could not read from remote repository.",
+        ),
+        ("", "git gave no reason"),
+    ],
+)
+def test_ls_remote_complaint(err: str, reason: str) -> None:
+    assert ls_remote_complaint(err) == reason
+
+
+def test_run_ls_remote_raises_gits_reason(tmp_path: Path) -> None:
+    with pytest.raises(LsRemoteError, match="does not appear to be a git repository"):
+        run_ls_remote(tmp_path, ("ls-remote", "origin"))
+
+
+def test_run_ls_remote_raises_on_a_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def expire(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(cmd=["git"], timeout=15.0)
+
+    monkeypatch.setattr("cboard2.remote.subprocess.run", expire)
+
+    with pytest.raises(LsRemoteError, match="timed out after 15s"):
+        run_ls_remote(tmp_path, ("ls-remote", "origin"))
 
 
 def test_the_independent_read_phases_overlap(tmp_path: Path) -> None:
